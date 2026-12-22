@@ -1,0 +1,368 @@
+"use client";
+
+import { ArrowRight, ShieldCheck } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Button, Card, Input } from "@/components/ui/primitives";
+import { authClient } from "@/lib/auth-client";
+
+declare global {
+  interface Window {
+    turnstile?: {
+      render: (
+        el: HTMLElement,
+        opts: { sitekey: string; callback: (token: string) => void }
+      ) => string;
+      remove?: (widgetId: string) => void;
+    };
+  }
+}
+
+interface AuthFormProps {
+  mode: "login" | "signup";
+  appName: string;
+  googleEnabled: boolean;
+  turnstileSiteKey: string;
+}
+
+export function AuthForm({
+  mode,
+  appName,
+  googleEnabled,
+  turnstileSiteKey,
+}: AuthFormProps) {
+  const router = useRouter();
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [totpCode, setTotpCode] = useState("");
+  const [needsTotp, setNeedsTotp] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const turnstileRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!turnstileSiteKey || !turnstileRef.current) return;
+
+    let widgetId: string | undefined;
+    const mountWidget = () => {
+      if (window.turnstile && turnstileRef.current) {
+        widgetId = window.turnstile.render(turnstileRef.current, {
+          sitekey: turnstileSiteKey,
+          callback: (token: string) => setTurnstileToken(token),
+        });
+      }
+    };
+
+    if (window.turnstile) {
+      mountWidget();
+    } else {
+      const script = document.createElement("script");
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.async = true;
+      script.defer = true;
+      script.onload = mountWidget;
+      document.head.appendChild(script);
+    }
+
+    return () => {
+      if (widgetId && window.turnstile?.remove) {
+        window.turnstile.remove(widgetId);
+      }
+    };
+  }, [turnstileSiteKey]);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setSubmitting(true);
+
+    try {
+      const customHeaders = turnstileToken
+        ? { "x-turnstile-token": turnstileToken }
+        : undefined;
+
+      if (mode === "signup") {
+        const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+        const result = await authClient.signUp.email(
+          {
+            name: name.trim(),
+            email: email.trim(),
+            password,
+            // @ts-expect-error Better Auth additionalField timezone is configured on the server
+            timezone,
+          },
+          { headers: customHeaders }
+        );
+
+        if (result.error) {
+          setError(result.error.message ?? "Could not create account.");
+          return;
+        }
+
+        router.push("/dashboard");
+        router.refresh();
+        return;
+      }
+
+      const result = await authClient.signIn.email(
+        {
+          email: email.trim(),
+          password,
+        },
+        { headers: customHeaders }
+      );
+
+      if (result.error) {
+        setError(result.error.message ?? "Invalid email or password.");
+        return;
+      }
+
+      if (
+        result.data &&
+        "twoFactorRedirect" in result.data &&
+        result.data.twoFactorRedirect
+      ) {
+        setNeedsTotp(true);
+        return;
+      }
+
+      router.push("/dashboard");
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleTotpSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setSubmitting(true);
+
+    try {
+      const result = await authClient.twoFactor.verifyTotp({
+        code: totpCode.trim(),
+      });
+      if (result.error) {
+        setError(result.error.message ?? "Invalid verification code.");
+        return;
+      }
+      router.push("/dashboard");
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Verification failed.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    setError(null);
+    setSubmitting(true);
+    try {
+      const result = await authClient.signIn.social({
+        provider: "google",
+        callbackURL: "/dashboard",
+      });
+      if (result.error) {
+        setError(result.error.message ?? "Google sign-in failed.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Google sign-in failed.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-[var(--color-surface)] px-4 py-12 flex flex-col items-center justify-center">
+      <Link
+        href="/"
+        className="mb-8 inline-flex items-center gap-2.5 text-lg font-bold tracking-[-0.03em] text-[var(--color-ink)]"
+      >
+        <span className="h-3 w-3 rounded-full bg-[var(--color-brand)]" aria-hidden="true" />
+        <span>{appName}</span>
+      </Link>
+
+      <Card className="w-full max-w-[440px] p-8 shadow-[var(--shadow-elevated)]">
+        {needsTotp ? (
+          <form onSubmit={handleTotpSubmit} className="space-y-5">
+            <div className="space-y-1.5">
+              <div className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--color-brand-tint)] text-[var(--color-brand)]">
+                <ShieldCheck className="h-5 w-5" />
+              </div>
+              <h1 className="text-2xl font-bold tracking-[-0.025em]">Two-factor check</h1>
+              <p className="text-sm text-[var(--color-ink-secondary)]">
+                Enter the 6-digit code from your authenticator app.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="totp-code" className="block text-sm font-medium">
+                Authenticator code
+              </label>
+              <Input
+                id="totp-code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="123456"
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value)}
+                required
+              />
+            </div>
+
+            {error ? (
+              <p
+                role="alert"
+                className="rounded-[var(--radius-md)] bg-[var(--color-danger-tint)] px-3.5 py-2.5 text-sm text-[var(--color-danger)]"
+              >
+                {error}
+              </p>
+            ) : null}
+
+            <Button type="submit" size="lg" className="w-full" disabled={submitting}>
+              {submitting ? "Verifying..." : "Continue"}
+            </Button>
+          </form>
+        ) : (
+          <div className="space-y-6">
+            <div className="space-y-1.5">
+              <h1 className="text-2xl font-bold tracking-[-0.025em]">
+                {mode === "signup" ? "Create your account" : "Welcome back"}
+              </h1>
+              <p className="text-sm text-[var(--color-ink-secondary)]">
+                {mode === "signup"
+                  ? "Start your 14-day free trial with no credit card."
+                  : `Sign in to manage your ${appName} pages.`}
+              </p>
+            </div>
+
+            <form onSubmit={handleSubmit} className="space-y-4">
+              {mode === "signup" ? (
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-name" className="block text-sm font-medium">
+                    Your name
+                  </label>
+                  <Input
+                    id="auth-name"
+                    type="text"
+                    autoComplete="name"
+                    placeholder="Riya Sharma"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    required
+                  />
+                </div>
+              ) : null}
+
+              <div className="space-y-1.5">
+                <label htmlFor="auth-email" className="block text-sm font-medium">
+                  Email address
+                </label>
+                <Input
+                  id="auth-email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="auth-password" className="block text-sm font-medium">
+                  Password
+                </label>
+                <Input
+                  id="auth-password"
+                  type="password"
+                  autoComplete={mode === "signup" ? "new-password" : "current-password"}
+                  placeholder="Minimum 8 characters"
+                  minLength={8}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                />
+              </div>
+
+              {turnstileSiteKey ? <div ref={turnstileRef} className="pt-1" /> : null}
+
+              {error ? (
+                <p
+                  role="alert"
+                  className="rounded-[var(--radius-md)] bg-[var(--color-danger-tint)] px-3.5 py-2.5 text-sm text-[var(--color-danger)]"
+                >
+                  {error}
+                </p>
+              ) : null}
+
+              <Button type="submit" size="lg" className="w-full" disabled={submitting}>
+                {submitting
+                  ? mode === "signup"
+                    ? "Creating account..."
+                    : "Signing in..."
+                  : mode === "signup"
+                    ? "Start free trial"
+                    : "Sign in"}
+                <ArrowRight className="h-4 w-4" />
+              </Button>
+            </form>
+
+            {googleEnabled ? (
+              <>
+                <div className="relative flex items-center py-1">
+                  <div className="flex-grow border-t border-[var(--color-border)]" />
+                  <span className="mx-3 text-xs font-medium text-[var(--color-ink-tertiary)]">
+                    or
+                  </span>
+                  <div className="flex-grow border-t border-[var(--color-border)]" />
+                </div>
+
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  className="w-full"
+                  onClick={handleGoogleSignIn}
+                  disabled={submitting}
+                >
+                  Continue with Google
+                </Button>
+              </>
+            ) : null}
+
+            <p className="pt-1 text-center text-sm text-[var(--color-ink-secondary)]">
+              {mode === "signup" ? (
+                <>
+                  Already have an account?{" "}
+                  <Link
+                    href="/login"
+                    className="font-semibold text-[var(--color-ink)] underline underline-offset-4"
+                  >
+                    Sign in
+                  </Link>
+                </>
+              ) : (
+                <>
+                  New to {appName}?{" "}
+                  <Link
+                    href="/signup"
+                    className="font-semibold text-[var(--color-ink)] underline underline-offset-4"
+                  >
+                    Create an account
+                  </Link>
+                </>
+              )}
+            </p>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

@@ -20,6 +20,7 @@
 | Area | Decision | Notes / Guardrails |
 | :--- | :--- | :--- |
 | Brand & repo | **Linklease**: all code, copy and presets are original | Captured Liinks files move to a git-ignored `_reference/` folder on Day 1 of Phase 1 and are never deployed. |
+| Design system | **Airbnb design principles** with warm terracotta (`#E05A47`) accent | Crisp `#FFFFFF` canvas, `#F7F7F7` subtle surfaces, `#222222` ink, 1px `#EBEBEB` hairlines, generous whitespace, Plus Jakarta Sans typography, pill controls, soft layered elevation. All tokens centralized in CSS variables; zero hardcoded values. |
 | Outbound growth | **Private preview link → Claim link → promo grant** | Unclaimed pages are reachable **only** at `/p/<previewToken>`. The public slug returns 404 until the page is claimed (§3.2). |
 | Growth validation | **Concierge pilot before building the growth engine** | 30–50 hand-built pages, DM'd in weeks 2–3. Go/no-go thresholds are in §3.1. |
 | Promo | **Pro for 180 days by default** (some batches at 90 days); one promo per workspace | When the promo ends unpaid, the page drops to **Lite** (§5.2). If the creator pays, the renewal CTA defaults to Starter. |

@@ -1,0 +1,47 @@
+import { eq } from "drizzle-orm";
+import type { Metadata } from "next";
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { WorkspaceStudio } from "@/components/dashboard/workspace-studio";
+import { getEnv } from "@/config/env";
+import { getDb } from "@/db";
+import { users } from "@/db/schema";
+import { getAuth } from "@/lib/auth";
+
+export const metadata: Metadata = {
+  title: "Studio",
+};
+
+export default async function DashboardPage() {
+  const env = getEnv();
+  const session = await getAuth().api.getSession({ headers: await headers() });
+  if (!session?.user?.id) {
+    redirect("/login");
+  }
+
+  const [dbUser] = await getDb()
+    .select({
+      id: users.id,
+      name: users.name,
+      email: users.email,
+      emailVerified: users.emailVerified,
+      role: users.role,
+      twoFactorEnabled: users.twoFactorEnabled,
+    })
+    .from(users)
+    .where(eq(users.id, session.user.id))
+    .limit(1);
+
+  if (!dbUser) {
+    redirect("/login");
+  }
+
+  return (
+    <WorkspaceStudio
+      user={dbUser}
+      appName={env.APP_NAME}
+      publicBaseUrl={env.PUBLIC_URL}
+      liteMaxLinks={env.LITE_MAX_LINKS}
+    />
+  );
+}

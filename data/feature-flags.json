@@ -1,0 +1,12 @@
+[
+  {
+    "key": "organic_signup_enabled",
+    "enabled": true,
+    "description": "Controls whether organic self-serve signup is open"
+  },
+  {
+    "key": "web_risk_enforce_block",
+    "enabled": true,
+    "description": "Automatically blocks or disables outbound URLs flagged by Google Web Risk"
+  }
+]

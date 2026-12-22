@@ -1,0 +1,285 @@
+@import "tailwindcss";
+
+:root {
+  /* Airbnb-inspired light-first surface & ink hierarchy with warm terracotta accent */
+  --color-canvas: #ffffff;
+  --color-surface: #f7f7f7;
+  --color-surface-hover: #f2f2f2;
+  --color-ink: #222222;
+  --color-ink-secondary: #6a6a6a;
+  --color-ink-tertiary: #717171;
+  --color-border: #ebebeb;
+  --color-border-strong: #dddddd;
+  --color-border-focus: #222222;
+
+  --color-brand: #e05a47;
+  --color-brand-hover: #c94a38;
+  --color-brand-active: #b43e2d;
+  --color-brand-tint: #fdf2f0;
+  --color-brand-border: #f6cdc6;
+
+  --color-success: #008a05;
+  --color-success-tint: #edf8ee;
+  --color-danger: #c13515;
+  --color-danger-tint: #fef3f2;
+  --color-warning: #b25e09;
+  --color-warning-tint: #fff8eb;
+
+  --shadow-card: 0 6px 20px rgba(0, 0, 0, 0.06);
+  --shadow-elevated: 0 12px 32px rgba(0, 0, 0, 0.1);
+  --shadow-pill: 0 2px 8px rgba(0, 0, 0, 0.06);
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-pill: 9999px;
+
+  /* Embedded ProfileRenderer preview tokens */
+  --ll-bg: var(--color-canvas);
+  --ll-surface: var(--color-canvas);
+  --ll-surface-subtle: var(--color-surface);
+  --ll-ink: var(--color-ink);
+  --ll-ink-muted: var(--color-ink-secondary);
+  --ll-accent: var(--color-brand);
+  --ll-border: var(--color-border);
+  --ll-font: var(--font-jakarta), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-jakarta), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background-color: var(--color-brand-tint);
+    color: var(--color-ink);
+  }
+}
+
+/* Shared ProfileRenderer classes for embedded live preview inside Studio */
+.ll-bio-preview-frame .ll-bio-shell {
+  min-height: 520px;
+  padding: 28px 18px 36px;
+  background: var(--ll-bg);
+  color: var(--ll-ink);
+  font-family: var(--ll-font);
+  display: flex;
+  justify-content: center;
+}
+
+.ll-bio-preview-frame .ll-bio-container {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.ll-bio-preview-frame .ll-bio-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+}
+
+.ll-bio-preview-frame .ll-bio-avatar {
+  width: 80px;
+  height: 80px;
+  border-radius: 9999px;
+  object-fit: cover;
+  border: 1px solid var(--ll-border);
+  box-shadow: var(--shadow-card);
+}
+
+.ll-bio-preview-frame .ll-bio-avatar-fallback {
+  display: grid;
+  place-items: center;
+  background: var(--ll-surface-subtle);
+  color: var(--ll-ink);
+  font-weight: 700;
+  font-size: 24px;
+  letter-spacing: -0.02em;
+}
+
+.ll-bio-preview-frame .ll-bio-name {
+  margin-top: 6px;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+}
+
+.ll-bio-preview-frame .ll-bio-handle {
+  font-size: 13px;
+  color: var(--ll-ink-muted);
+  font-weight: 500;
+}
+
+.ll-bio-preview-frame .ll-bio-tagline {
+  font-size: 14px;
+  color: var(--ll-ink-muted);
+  line-height: 1.55;
+  max-width: 340px;
+}
+
+.ll-bio-preview-frame .ll-bio-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ll-bio-preview-frame .ll-bio-empty {
+  text-align: center;
+  color: var(--ll-ink-muted);
+  font-size: 13px;
+  padding: 20px;
+  border: 1px dashed var(--ll-border);
+  border-radius: var(--radius-lg);
+}
+
+.ll-bio-preview-frame .ll-link-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  text-decoration: none;
+  color: var(--ll-ink);
+  background: var(--ll-surface);
+  border: 1px solid var(--ll-border);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.ll-bio-preview-frame .ll-btn-shadow {
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
+}
+
+.ll-bio-preview-frame .ll-btn-shadow:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.09);
+  border-color: var(--color-border-strong);
+}
+
+.ll-bio-preview-frame .ll-btn-outline {
+  background: transparent;
+  border: 1.5px solid var(--ll-ink);
+}
+
+.ll-bio-preview-frame .ll-btn-flat {
+  background: var(--ll-surface-subtle);
+  border-color: transparent;
+}
+
+.ll-bio-preview-frame .ll-radius-md {
+  border-radius: var(--radius-md);
+}
+
+.ll-bio-preview-frame .ll-radius-lg {
+  border-radius: var(--radius-lg);
+}
+
+.ll-bio-preview-frame .ll-radius-pill {
+  border-radius: var(--radius-pill);
+}
+
+.ll-bio-preview-frame .ll-link-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ll-bio-preview-frame .ll-link-title {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.ll-bio-preview-frame .ll-link-subtitle {
+  font-size: 12px;
+  color: var(--ll-ink-muted);
+}
+
+.ll-bio-preview-frame .ll-link-arrow {
+  color: var(--ll-accent);
+  font-weight: 600;
+}
+
+.ll-bio-preview-frame .ll-socials-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.ll-bio-preview-frame .ll-social-pill {
+  text-decoration: none;
+  color: var(--ll-ink);
+  background: var(--ll-surface-subtle);
+  border: 1px solid var(--ll-border);
+  border-radius: var(--radius-pill);
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ll-bio-preview-frame .ll-text-card {
+  background: var(--ll-surface-subtle);
+  border: 1px solid var(--ll-border);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+}
+
+.ll-bio-preview-frame .ll-text-center {
+  text-align: center;
+}
+
+.ll-bio-preview-frame .ll-text-heading {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.ll-bio-preview-frame .ll-text-body {
+  font-size: 13px;
+  color: var(--ll-ink-muted);
+  white-space: pre-wrap;
+  line-height: 1.55;
+}
+
+.ll-bio-preview-frame .ll-bio-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.ll-bio-preview-frame .ll-lite-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: var(--radius-pill);
+  background: var(--color-ink);
+  color: var(--color-canvas);
+  text-decoration: none;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: var(--shadow-elevated);
+}
+
+.ll-bio-preview-frame .ll-lite-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--ll-accent);
+}
