@@ -1,5 +1,8 @@
 # Link-in-Bio Competitive Intelligence, REA Reverse-Engineering (`liinks.co`), & Product Blueprint
 
+> [!WARNING]
+> **Part 4 (pricing, free tier, Stripe, architecture) is superseded** by [ARCHITECTURE_AND_IMPLEMENTATION_PLAN.md](./ARCHITECTURE_AND_IMPLEMENTATION_PLAN.md). Parts 1–3 remain valid as competitive research only.
+
 > [!IMPORTANT]
 > **Executive Verdict**
 > - **Best Overall for Creator Monetization & All-in-One Business Tools:** **Beacons.ai** (native digital storefront, courses, appointments, auto-updating live Media Kit, invoicing, built-in Email Marketing CRM, and social Auto-DMs).
