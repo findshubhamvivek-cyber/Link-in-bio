@@ -1,0 +1,122 @@
+[
+  {
+    "id": "terracotta-studio",
+    "name": "Terracotta Studio",
+    "description": "Crisp white canvas with warm terracotta accents and soft elevation",
+    "theme": {
+      "v": 1,
+      "headerLayout": "classic",
+      "backgroundMode": "solid",
+      "backgroundValue": "#FFFFFF",
+      "bannerColor": "#E05A47",
+      "surfaceColor": "#FFFFFF",
+      "textColor": "#222222",
+      "mutedTextColor": "#6A6A6A",
+      "accentColor": "#E05A47",
+      "borderColor": "#EBEBEB",
+      "buttonStyle": "shadow",
+      "buttonRadius": "lg",
+      "fontPair": "jakarta"
+    }
+  },
+  {
+    "id": "warm-linen",
+    "name": "Warm Linen",
+    "description": "Sunlit sand gradient with airy pill buttons",
+    "theme": {
+      "v": 1,
+      "headerLayout": "classic",
+      "backgroundMode": "gradient",
+      "backgroundValue": "linear-gradient(160deg, #FDF8F3 0%, #F4E9DE 100%)",
+      "bannerColor": "#C86D51",
+      "surfaceColor": "#FFFFFF",
+      "textColor": "#2B211B",
+      "mutedTextColor": "#6E5D53",
+      "accentColor": "#C86D51",
+      "borderColor": "#EADFD4",
+      "buttonStyle": "shadow",
+      "buttonRadius": "pill",
+      "fontPair": "jakarta"
+    }
+  },
+  {
+    "id": "editorial-ink",
+    "name": "Editorial Ink",
+    "description": "Bookish ivory paper with serif typography and crisp outline cards",
+    "theme": {
+      "v": 1,
+      "headerLayout": "classic",
+      "backgroundMode": "solid",
+      "backgroundValue": "#FAF9F6",
+      "bannerColor": "#1F1F1D",
+      "surfaceColor": "#FAF9F6",
+      "textColor": "#1F1F1D",
+      "mutedTextColor": "#5E5D58",
+      "accentColor": "#B54836",
+      "borderColor": "#DFDDD6",
+      "buttonStyle": "outline",
+      "buttonRadius": "md",
+      "fontPair": "editorial"
+    }
+  },
+  {
+    "id": "coastal-slate",
+    "name": "Coastal Slate",
+    "description": "Cool mist gradient with a clean top banner and flat cards",
+    "theme": {
+      "v": 1,
+      "headerLayout": "banner",
+      "backgroundMode": "gradient",
+      "backgroundValue": "linear-gradient(150deg, #F5F8FA 0%, #E7EFF4 100%)",
+      "bannerColor": "#2D5A7B",
+      "surfaceColor": "#FFFFFF",
+      "textColor": "#182633",
+      "mutedTextColor": "#536576",
+      "accentColor": "#2D5A7B",
+      "borderColor": "#D6E1EA",
+      "buttonStyle": "flat",
+      "buttonRadius": "lg",
+      "fontPair": "jakarta"
+    }
+  },
+  {
+    "id": "sage-atelier",
+    "name": "Sage Atelier",
+    "description": "Calm botanical stone palette with framed banner header",
+    "theme": {
+      "v": 1,
+      "headerLayout": "banner",
+      "backgroundMode": "solid",
+      "backgroundValue": "#F4F6F2",
+      "bannerColor": "#3F624D",
+      "surfaceColor": "#FFFFFF",
+      "textColor": "#1E2A23",
+      "mutedTextColor": "#56685D",
+      "accentColor": "#3F624D",
+      "borderColor": "#DCE3DA",
+      "buttonStyle": "shadow",
+      "buttonRadius": "lg",
+      "fontPair": "jakarta"
+    }
+  },
+  {
+    "id": "midnight-mono",
+    "name": "Midnight Mono",
+    "description": "Refined charcoal canvas with technical monospace typography",
+    "theme": {
+      "v": 1,
+      "headerLayout": "classic",
+      "backgroundMode": "solid",
+      "backgroundValue": "#161618",
+      "bannerColor": "#E05A47",
+      "surfaceColor": "#202024",
+      "textColor": "#F5F5F7",
+      "mutedTextColor": "#A1A1AA",
+      "accentColor": "#E05A47",
+      "borderColor": "#2E2E34",
+      "buttonStyle": "outline",
+      "buttonRadius": "md",
+      "fontPair": "mono"
+    }
+  }
+]

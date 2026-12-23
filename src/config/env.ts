@@ -120,6 +120,14 @@ const serverEnvSchema = z.object({
   QUEUE_BACKOFF_MS: z.coerce.number().int().positive().default(2000),
   QUEUE_KEEP_COMPLETED: z.coerce.number().int().positive().default(500),
   QUEUE_KEEP_FAILED: z.coerce.number().int().positive().default(1000),
+
+  CF_API_BASE_URL: z.string().url(),
+  CF_ZONE_ID: optionalNonEmpty,
+  CF_API_TOKEN: optionalNonEmpty,
+  CF_PURGE_INTERVAL_SECONDS: z.coerce.number().int().min(5).max(300).default(15),
+  CF_PURGE_MAX_TAGS_PER_REQUEST: z.coerce.number().int().min(1).max(100).default(100),
+  CF_PURGE_BACKLOG_ALERT_THRESHOLD: z.coerce.number().int().positive().default(250),
+  CF_DIRTY_TAGS_REDIS_KEY: z.string().min(1).default("cf:dirty_tags"),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

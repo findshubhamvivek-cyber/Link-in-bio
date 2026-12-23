@@ -7,6 +7,8 @@ import { getEnv } from "@/config/env";
 import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { getAuth } from "@/lib/auth";
+import { getEmbedProviders } from "@/lib/renderer/embeds";
+import { getSocialPlatformOptions, getThemePresets } from "@/lib/renderer/presets";
 
 export const metadata: Metadata = {
   title: "Studio",
@@ -44,6 +46,9 @@ export default async function DashboardPage() {
       publicBaseUrl={env.PUBLIC_URL}
       liteMaxLinks={env.LITE_MAX_LINKS}
       slugMinLength={env.SLUG_MIN_LENGTH}
+      themePresets={getThemePresets()}
+      socialPlatforms={getSocialPlatformOptions()}
+      embedProviders={getEmbedProviders()}
     />
   );
 }

@@ -61,18 +61,37 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(`${appOrigin}${pathname}${search}`);
   }
 
+  const isRsc =
+    Boolean(request.headers.get("rsc")) || request.nextUrl.searchParams.has("_rsc");
+
   if (!matchesPrefix(pathname, APP_ONLY_PREFIXES)) {
     const slugRegex = buildPathnameSlugRegex();
     const slugMatch = slugRegex.exec(pathname);
     if (slugMatch?.[1]) {
       const rewriteUrl = request.nextUrl.clone();
       rewriteUrl.pathname = `/bio/${slugMatch[1].toLowerCase()}`;
+      if (isRsc) {
+        const forwardedHeaders = new Headers(request.headers);
+        forwardedHeaders.delete("rsc");
+        forwardedHeaders.set("x-ll-rsc-bypass", "1");
+        const response = NextResponse.rewrite(rewriteUrl, {
+          request: { headers: forwardedHeaders },
+        });
+        response.headers.set("Cache-Control", "private, no-store");
+        response.headers.set("X-RSC-Bypass", "1");
+        return response;
+      }
       return NextResponse.rewrite(rewriteUrl);
     }
   }
 
   if (isPublicHost && pathname === "/" && publicOrigin) {
-    return NextResponse.next();
+    const response = NextResponse.next();
+    if (isRsc) {
+      response.headers.set("Cache-Control", "private, no-store");
+      response.headers.set("X-RSC-Bypass", "1");
+    }
+    return response;
   }
 
   return NextResponse.next();

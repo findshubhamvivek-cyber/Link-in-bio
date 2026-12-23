@@ -4,6 +4,7 @@ import { getEnv } from "@/config/env";
 export const QUEUE_NAMES = {
   IMAGE_PROCESSING: "image-processing",
   LINK_SCAN: "link-scan",
+  CACHE_PURGE: "cache-purge",
 } as const;
 
 export interface ImageProcessingJobData {
@@ -13,6 +14,10 @@ export interface ImageProcessingJobData {
 export interface LinkScanJobData {
   blockId: string;
   url: string;
+}
+
+export interface CachePurgeJobData {
+  trigger: "scheduled" | "manual";
 }
 
 export function getBullConnectionConfig() {
@@ -35,6 +40,7 @@ function getDefaultQueueJobOptions() {
 
 let imageQueue: Queue<ImageProcessingJobData> | null = null;
 let linkScanQueue: Queue<LinkScanJobData> | null = null;
+let cachePurgeQueue: Queue<CachePurgeJobData> | null = null;
 
 export function getImageProcessingQueue(): Queue<ImageProcessingJobData> {
   if (!imageQueue) {
@@ -56,6 +62,20 @@ export function getLinkScanQueue(): Queue<LinkScanJobData> {
   return linkScanQueue;
 }
 
+export function getCachePurgeQueue(): Queue<CachePurgeJobData> {
+  if (!cachePurgeQueue) {
+    cachePurgeQueue = new Queue<CachePurgeJobData>(QUEUE_NAMES.CACHE_PURGE, {
+      connection: getBullConnectionConfig(),
+      defaultJobOptions: {
+        attempts: 1,
+        removeOnComplete: 100,
+        removeOnFail: 200,
+      },
+    });
+  }
+  return cachePurgeQueue;
+}
+
 export async function closeQueues(): Promise<void> {
   const closers: Array<Promise<void>> = [];
   if (imageQueue) {
@@ -66,6 +86,11 @@ export async function closeQueues(): Promise<void> {
   if (linkScanQueue) {
     const q = linkScanQueue;
     linkScanQueue = null;
+    closers.push(q.close());
+  }
+  if (cachePurgeQueue) {
+    const q = cachePurgeQueue;
+    cachePurgeQueue = null;
     closers.push(q.close());
   }
   await Promise.all(closers);

@@ -1,3 +1,4 @@
+import socialPlatformsData from "../../../data/social-platforms.json";
 import type {
   BlockData,
   BlockType,
@@ -7,10 +8,12 @@ import type {
 
 export interface RenderableBlock {
   id: string;
+  parentFolderId?: string | null;
   type: BlockType;
   layout: string;
   title: string;
   url: string | null;
+  thumbnailUrl?: string | null;
   data: BlockData;
   customStyles: CustomStyles | null;
   isHidden: boolean;
@@ -38,17 +41,17 @@ export interface ProfileRenderModelInput {
   isPreview?: boolean;
 }
 
-export const SOCIAL_LABELS: Record<string, string> = {
-  instagram: "Instagram",
-  youtube: "YouTube",
-  tiktok: "TikTok",
-  x: "X",
-  linkedin: "LinkedIn",
-  github: "GitHub",
-  spotify: "Spotify",
-  email: "Email",
-  website: "Website",
-};
+export type RenderNode =
+  | { kind: "block"; block: RenderableBlock }
+  | { kind: "grid"; columns: 2 | 3; items: RenderableBlock[] }
+  | { kind: "folder"; block: RenderableBlock; children: RenderNode[] };
+
+export const SOCIAL_LABELS: Record<string, string> = Object.fromEntries(
+  (socialPlatformsData as Array<{ id: string; label: string }>).map((item) => [
+    item.id,
+    item.label,
+  ])
+);
 
 export function selectLiteBlocks(
   blocks: RenderableBlock[],
@@ -81,6 +84,54 @@ export function selectLiteBlocks(
   return [...socials, ...chosenLinks];
 }
 
+function groupBlocksIntoNodes(
+  flatBlocks: RenderableBlock[],
+  childrenByFolderId: Map<string, RenderableBlock[]>,
+  allowGrids: boolean
+): RenderNode[] {
+  const nodes: RenderNode[] = [];
+  let idx = 0;
+
+  while (idx < flatBlocks.length) {
+    const block = flatBlocks[idx];
+
+    if (
+      allowGrids &&
+      block.type === "LINK" &&
+      (block.layout === "grid_2" || block.layout === "grid_3")
+    ) {
+      const gridLayout = block.layout;
+      const columns: 2 | 3 = gridLayout === "grid_2" ? 2 : 3;
+      const items: RenderableBlock[] = [block];
+      let nextIdx = idx + 1;
+      while (
+        nextIdx < flatBlocks.length &&
+        flatBlocks[nextIdx].type === "LINK" &&
+        flatBlocks[nextIdx].layout === gridLayout
+      ) {
+        items.push(flatBlocks[nextIdx]);
+        nextIdx += 1;
+      }
+      nodes.push({ kind: "grid", columns, items });
+      idx = nextIdx;
+      continue;
+    }
+
+    if (block.type === "FOLDER") {
+      const rawChildren = childrenByFolderId.get(block.id) ?? [];
+      const childNodes = groupBlocksIntoNodes(rawChildren, new Map(), allowGrids);
+      nodes.push({ kind: "folder", block, children: childNodes });
+      idx += 1;
+      continue;
+    }
+
+    nodes.push({ kind: "block", block });
+    idx += 1;
+  }
+
+  return nodes;
+}
+
 export function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "?";
@@ -90,11 +141,39 @@ export function getInitials(name: string): string {
 
 export function buildProfileViewModel(input: ProfileRenderModelInput) {
   const isLite = input.mode === "LITE";
-  const visibleBlocks = isLite
-    ? selectLiteBlocks(input.blocks, input.profile.liteLinkIds, input.liteMaxLinks)
-    : input.blocks.filter(
-        (b) => !b.isHidden && (b.type === "LINK" || b.type === "SOCIALS" || b.type === "TEXT")
-      );
+
+  let visibleBlocks: RenderableBlock[];
+  let renderNodes: RenderNode[];
+
+  if (isLite) {
+    visibleBlocks = selectLiteBlocks(
+      input.blocks,
+      input.profile.liteLinkIds,
+      input.liteMaxLinks
+    );
+    renderNodes = visibleBlocks.map((block) => ({ kind: "block", block }));
+  } else {
+    visibleBlocks = input.blocks.filter((b) => !b.isHidden);
+    const folderIds = new Set(
+      visibleBlocks.filter((b) => b.type === "FOLDER").map((b) => b.id)
+    );
+    const childrenByFolder = new Map<string, RenderableBlock[]>();
+    const topLevel: RenderableBlock[] = [];
+
+    for (const block of visibleBlocks) {
+      if (block.parentFolderId && folderIds.has(block.parentFolderId) && block.type !== "FOLDER") {
+        const list = childrenByFolder.get(block.parentFolderId) ?? [];
+        list.push(block);
+        childrenByFolder.set(block.parentFolderId, list);
+      } else if (!block.parentFolderId) {
+        topLevel.push(block);
+      }
+    }
+
+    renderNodes = groupBlocksIntoNodes(topLevel, childrenByFolder, true);
+  }
+
+  const hasMediaEmbeds = !isLite && visibleBlocks.some((b) => b.type === "MEDIA");
 
   const radiusClass =
     isLite || input.profile.theme.buttonRadius === "lg"
@@ -111,13 +190,17 @@ export function buildProfileViewModel(input: ProfileRenderModelInput) {
         ? "ll-btn-flat"
         : "ll-btn-shadow";
 
+  const headerLayout = isLite ? "classic" : input.profile.theme.headerLayout;
   const base = input.publicBaseUrl.replace(/\/$/, "");
   const signupRefUrl = `${base}/signup?ref=${encodeURIComponent(input.profile.slug)}`;
   const reportUrl = `${base}/support?report=${encodeURIComponent(input.profile.slug)}`;
 
   return {
     isLite,
+    headerLayout,
     visibleBlocks,
+    renderNodes,
+    hasMediaEmbeds,
     radiusClass,
     buttonVariantClass,
     signupRefUrl,

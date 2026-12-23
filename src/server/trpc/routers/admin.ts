@@ -2,6 +2,11 @@ import { TRPCError } from "@trpc/server";
 import { asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { featureFlags, profiles, reservedSlugs } from "@/db/schema";
+import {
+  getPurgeBacklogSize,
+  markProfileDirty,
+  purgeByHostsOrPrefixes,
+} from "@/lib/cache/purge-batcher";
 import { writeAdminAuditLog } from "@/lib/trust/audit";
 import { invalidateFeatureFlagCache } from "@/lib/trust/feature-flags";
 import { validateSlugSyntax } from "@/lib/trust/slug";
@@ -104,6 +109,7 @@ export const adminRouter = createTRPCRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Profile not found." });
       }
 
+      await markProfileDirty({ profileId: updated.id, slug: updated.slug });
       await writeAdminAuditLog({
         adminId: ctx.user.id,
         action: input.suspended ? "profile.suspend" : "profile.unsuspend",
@@ -115,5 +121,42 @@ export const adminRouter = createTRPCRouter({
       });
 
       return updated;
+    }),
+
+  purgeBacklog: adminProcedure.query(async () => {
+    const pendingTags = await getPurgeBacklogSize();
+    return { pendingTags };
+  }),
+
+  emergencyPurge: adminProcedure
+    .input(
+      z.object({
+        hosts: z.array(z.string().min(3).max(255)).max(30).optional(),
+        prefixes: z.array(z.string().min(3).max(255)).max(30).optional(),
+        reason: z.string().min(3).max(240),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const result = await purgeByHostsOrPrefixes({
+        hosts: input.hosts,
+        prefixes: input.prefixes,
+      });
+
+      await writeAdminAuditLog({
+        adminId: ctx.user.id,
+        action: "cache.emergency_purge",
+        targetType: "cloudflare_zone",
+        targetId: "cache",
+        metadata: {
+          hosts: input.hosts ?? [],
+          prefixes: input.prefixes ?? [],
+          reason: input.reason,
+          skipped: Boolean(result.skipped),
+        },
+        clientIp: ctx.clientIp,
+        db: ctx.db,
+      });
+
+      return result;
     }),
 });

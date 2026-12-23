@@ -1,8 +1,10 @@
 import { TRPCError } from "@trpc/server";
-import { and, asc, count, eq } from "drizzle-orm";
+import { and, asc, count, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { getEnv } from "@/config/env";
 import { blocks, profiles, slugRedirects, uploads } from "@/db/schema";
+import { markProfileDirty } from "@/lib/cache/purge-batcher";
+import { getThemePresets } from "@/lib/renderer/presets";
 import {
   createDefaultTheme,
   migrateBlockData,
@@ -16,14 +18,22 @@ import { createTRPCRouter, protectedProcedure } from "../init";
 
 const MS_PER_DAY = 86_400_000;
 
-function resolveAvatarUrl(
-  avatar: { publicUrl: string; variants: Record<string, { publicUrl: string }> } | null
+function resolveUploadUrl(
+  upload: { publicUrl: string; variants: Record<string, { publicUrl: string }> } | null,
+  preferredVariant: "sm" | "md" = "sm"
 ): string | null {
-  if (!avatar) return null;
-  return avatar.variants?.sm?.publicUrl ?? avatar.publicUrl ?? null;
+  if (!upload) return null;
+  return (
+    upload.variants?.[preferredVariant]?.publicUrl ??
+    upload.variants?.sm?.publicUrl ??
+    upload.publicUrl ??
+    null
+  );
 }
 
 export const profileRouter = createTRPCRouter({
+  presets: protectedProcedure.query(() => getThemePresets()),
+
   list: protectedProcedure.query(async ({ ctx }) => {
     const rows = await ctx.db
       .select({
@@ -37,7 +47,7 @@ export const profileRouter = createTRPCRouter({
 
     return rows.map(({ profile, avatar }) => ({
       ...profile,
-      avatarUrl: resolveAvatarUrl(avatar),
+      avatarUrl: resolveUploadUrl(avatar, "sm"),
       theme: migrateTheme(profile.theme),
     }));
   }),
@@ -67,12 +77,34 @@ export const profileRouter = createTRPCRouter({
         .where(eq(blocks.profileId, row.profile.id))
         .orderBy(asc(blocks.orderKey), asc(blocks.createdAt));
 
+      const thumbIds = Array.from(
+        new Set(
+          profileBlocks
+            .map((b) => b.thumbnailUploadId)
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+      const thumbUrlById = new Map<string, string>();
+      if (thumbIds.length > 0) {
+        const thumbRows = await ctx.db
+          .select({ id: uploads.id, publicUrl: uploads.publicUrl, variants: uploads.variants })
+          .from(uploads)
+          .where(inArray(uploads.id, thumbIds));
+        for (const thumb of thumbRows) {
+          const url = resolveUploadUrl(thumb, "md");
+          if (url) thumbUrlById.set(thumb.id, url);
+        }
+      }
+
       return {
         ...row.profile,
-        avatarUrl: resolveAvatarUrl(row.avatar),
+        avatarUrl: resolveUploadUrl(row.avatar, "sm"),
         theme: migrateTheme(row.profile.theme),
         blocks: profileBlocks.map((block) => ({
           ...block,
+          thumbnailUrl: block.thumbnailUploadId
+            ? (thumbUrlById.get(block.thumbnailUploadId) ?? null)
+            : null,
           data: migrateBlockData(block.type, block.data),
         })),
       };
@@ -136,6 +168,7 @@ export const profileRouter = createTRPCRouter({
         })
         .returning();
 
+      await markProfileDirty({ profileId: created.id, slug: created.slug });
       return created;
     }),
 
@@ -250,6 +283,12 @@ export const profileRouter = createTRPCRouter({
         return row;
       });
 
+      await markProfileDirty({
+        profileId: updated.id,
+        slug: updated.slug,
+        extraSlugs: slugChanged ? [existing.slug] : [],
+      });
+
       return updated;
     }),
 
@@ -261,12 +300,13 @@ export const profileRouter = createTRPCRouter({
         .where(
           and(eq(profiles.id, input.profileId), eq(profiles.workspaceId, ctx.workspace.id))
         )
-        .returning({ id: profiles.id });
+        .returning({ id: profiles.id, slug: profiles.slug });
 
       if (!deleted) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Profile not found." });
       }
 
+      await markProfileDirty({ profileId: deleted.id, slug: deleted.slug });
       return { deletedId: deleted.id };
     }),
 });

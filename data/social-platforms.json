@@ -1,0 +1,20 @@
+[
+  { "id": "instagram", "label": "Instagram" },
+  { "id": "youtube", "label": "YouTube" },
+  { "id": "tiktok", "label": "TikTok" },
+  { "id": "x", "label": "X" },
+  { "id": "linkedin", "label": "LinkedIn" },
+  { "id": "github", "label": "GitHub" },
+  { "id": "spotify", "label": "Spotify" },
+  { "id": "threads", "label": "Threads" },
+  { "id": "whatsapp", "label": "WhatsApp" },
+  { "id": "telegram", "label": "Telegram" },
+  { "id": "discord", "label": "Discord" },
+  { "id": "twitch", "label": "Twitch" },
+  { "id": "substack", "label": "Substack" },
+  { "id": "pinterest", "label": "Pinterest" },
+  { "id": "behance", "label": "Behance" },
+  { "id": "dribbble", "label": "Dribbble" },
+  { "id": "email", "label": "Email" },
+  { "id": "website", "label": "Website" }
+]

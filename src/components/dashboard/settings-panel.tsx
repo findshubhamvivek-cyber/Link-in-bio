@@ -1,0 +1,323 @@
+"use client";
+
+import { ImagePlus, Save, Trash2 } from "lucide-react";
+import { useState, type ChangeEvent, type FormEvent } from "react";
+import { Button, Card, Input, TextArea } from "@/components/ui/primitives";
+import type { ProfileSettings, SeoConfig } from "@/lib/schemas/bio";
+import type { StudioProfile, StudioUploadConfig } from "./types";
+
+interface SettingsPanelProps {
+  profile: StudioProfile;
+  appName: string;
+  liteMaxLinks: number;
+  uploadConfig?: StudioUploadConfig;
+  slugValue: string;
+  displayNameValue: string;
+  bioValue: string;
+  seoTitleValue: string;
+  seoDescriptionValue: string;
+  showShareButtonValue: boolean;
+  showReportLinkValue: boolean;
+  liteLinkIdsValue: string[];
+  isSaving: boolean;
+  isDeleting: boolean;
+  avatarUploading: boolean;
+  message: string | null;
+  onSlugChange: (value: string) => void;
+  onDisplayNameChange: (value: string) => void;
+  onBioChange: (value: string) => void;
+  onSeoChange: (next: Partial<SeoConfig>) => void;
+  onSettingsChange: (next: Partial<ProfileSettings>) => void;
+  onToggleLiteLink: (blockId: string) => void;
+  onSaveProfile: (event: FormEvent<HTMLFormElement>) => void;
+  onAvatarChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  onRemoveAvatar: () => void;
+  onDeleteProfile: () => void;
+}
+
+export function SettingsPanel({
+  profile,
+  appName,
+  liteMaxLinks,
+  uploadConfig,
+  slugValue,
+  displayNameValue,
+  bioValue,
+  seoTitleValue,
+  seoDescriptionValue,
+  showShareButtonValue,
+  showReportLinkValue,
+  liteLinkIdsValue,
+  isSaving,
+  isDeleting,
+  avatarUploading,
+  message,
+  onSlugChange,
+  onDisplayNameChange,
+  onBioChange,
+  onSeoChange,
+  onSettingsChange,
+  onToggleLiteLink,
+  onSaveProfile,
+  onAvatarChange,
+  onRemoveAvatar,
+  onDeleteProfile,
+}: SettingsPanelProps) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const linkBlocks = profile.blocks.filter((b) => b.type === "LINK" && !b.isHidden);
+
+  return (
+    <form onSubmit={onSaveProfile} className="space-y-6">
+      <Card className="space-y-5 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold tracking-[-0.02em]">Profile identity</h2>
+            <p className="text-sm text-[var(--color-ink-secondary)]">
+              Renaming your handle automatically keeps a 90-day 301 redirect from your previous URL.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {profile.avatarUrl ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={onRemoveAvatar}
+                disabled={isSaving}
+              >
+                Remove photo
+              </Button>
+            ) : null}
+            <label
+              className={`inline-flex items-center gap-2 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-3.5 py-2 text-xs font-semibold transition-colors ${
+                uploadConfig?.configured
+                  ? "cursor-pointer hover:bg-[var(--color-surface)]"
+                  : "cursor-not-allowed opacity-60"
+              }`}
+              title={
+                uploadConfig?.configured
+                  ? "Upload avatar image"
+                  : "Configure Cloudflare R2 credentials in .env to enable direct image uploads"
+              }
+            >
+              <ImagePlus className="h-3.5 w-3.5 text-[var(--color-brand)]" />
+              <span>{avatarUploading ? "Uploading..." : "Upload avatar"}</span>
+              <input
+                type="file"
+                className="sr-only"
+                accept={uploadConfig?.allowedMimeTypes.join(",") ?? "image/*"}
+                disabled={!uploadConfig?.configured || avatarUploading}
+                onChange={onAvatarChange}
+              />
+            </label>
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label
+              htmlFor="settings-slug"
+              className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+            >
+              Handle
+            </label>
+            <Input
+              id="settings-slug"
+              value={slugValue}
+              onChange={(e) => onSlugChange(e.target.value)}
+              required
+            />
+          </div>
+          <div className="space-y-1">
+            <label
+              htmlFor="settings-display-name"
+              className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+            >
+              Display name
+            </label>
+            <Input
+              id="settings-display-name"
+              value={displayNameValue}
+              onChange={(e) => onDisplayNameChange(e.target.value)}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label
+            htmlFor="settings-bio"
+            className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+          >
+            Short bio
+          </label>
+          <TextArea
+            id="settings-bio"
+            rows={2}
+            placeholder="A short introduction shown beneath your name"
+            value={bioValue}
+            onChange={(e) => onBioChange(e.target.value)}
+          />
+        </div>
+      </Card>
+
+      <Card className="space-y-4 p-6">
+        <div>
+          <h3 className="text-base font-bold tracking-[-0.02em]">SEO &amp; page controls</h3>
+          <p className="text-xs text-[var(--color-ink-secondary)]">
+            Customize how your page appears in search results and link previews.
+          </p>
+        </div>
+
+        <div className="space-y-1">
+          <label
+            htmlFor="settings-seo-title"
+            className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+          >
+            Meta title (optional)
+          </label>
+          <Input
+            id="settings-seo-title"
+            maxLength={120}
+            placeholder={`${displayNameValue || profile.displayName} | ${appName}`}
+            value={seoTitleValue}
+            onChange={(e) =>
+              onSeoChange({ title: e.target.value.length > 0 ? e.target.value : undefined })
+            }
+          />
+        </div>
+
+        <div className="space-y-1">
+          <label
+            htmlFor="settings-seo-desc"
+            className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+          >
+            Meta description (optional)
+          </label>
+          <TextArea
+            id="settings-seo-desc"
+            rows={2}
+            maxLength={240}
+            placeholder="Brief description for search engines and social shares"
+            value={seoDescriptionValue}
+            onChange={(e) =>
+              onSeoChange({
+                description: e.target.value.length > 0 ? e.target.value : undefined,
+              })
+            }
+          />
+        </div>
+
+        <div className="space-y-2.5 border-t border-[var(--color-border)] pt-4">
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+            <span>Show Share button on public page</span>
+            <input
+              type="checkbox"
+              checked={showShareButtonValue}
+              onChange={(e) => onSettingsChange({ showShareButton: e.target.checked })}
+              className="h-4 w-4 accent-[var(--color-brand)]"
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+            <span>Show Report abuse link in footer</span>
+            <input
+              type="checkbox"
+              checked={showReportLinkValue}
+              onChange={(e) => onSettingsChange({ showReportLink: e.target.checked })}
+              className="h-4 w-4 accent-[var(--color-brand)]"
+            />
+          </label>
+        </div>
+      </Card>
+
+      <Card className="space-y-4 p-6">
+        <div>
+          <h3 className="text-base font-bold tracking-[-0.02em]">
+            Lite mode featured links ({liteLinkIdsValue.length}/{liteMaxLinks})
+          </h3>
+          <p className="text-xs text-[var(--color-ink-secondary)]">
+            If your plan ever lapses, your page stays online in Lite mode with a &ldquo;Made
+            with {appName}&rdquo; badge and up to {liteMaxLinks} chosen links.
+          </p>
+        </div>
+
+        {linkBlocks.length === 0 ? (
+          <p className="rounded-[var(--radius-md)] border border-dashed border-[var(--color-border-strong)] p-3 text-xs text-[var(--color-ink-secondary)]">
+            Add visible Link blocks in the Content tab to pick your Lite mode links.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {linkBlocks.map((link) => {
+              const checked = liteLinkIdsValue.includes(link.id);
+              const atCap = !checked && liteLinkIdsValue.length >= liteMaxLinks;
+              return (
+                <label
+                  key={link.id}
+                  className={`flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] px-3.5 py-2.5 text-sm ${
+                    atCap ? "opacity-50" : "cursor-pointer hover:bg-[var(--color-surface)]"
+                  }`}
+                >
+                  <span className="truncate font-medium">{link.title || link.url}</span>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={atCap}
+                    onChange={() => onToggleLiteLink(link.id)}
+                    className="h-4 w-4 accent-[var(--color-brand)]"
+                  />
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-4">
+        <div className="flex items-center gap-3">
+          <Button type="submit" size="sm" disabled={isSaving}>
+            <Save className="h-4 w-4" />
+            {isSaving ? "Saving..." : "Save settings"}
+          </Button>
+          {message ? (
+            <span className="text-xs font-medium text-[var(--color-ink-secondary)]">
+              {message}
+            </span>
+          ) : null}
+        </div>
+
+        {confirmDelete ? (
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setConfirmDelete(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              disabled={isDeleting}
+              onClick={onDeleteProfile}
+            >
+              Confirm delete
+            </Button>
+          </div>
+        ) : (
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            onClick={() => setConfirmDelete(true)}
+          >
+            <Trash2 className="h-4 w-4" />
+            Delete profile
+          </Button>
+        )}
+      </div>
+    </form>
+  );
+}

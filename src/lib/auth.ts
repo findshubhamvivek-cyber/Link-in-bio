@@ -17,6 +17,7 @@ import {
   workspaceMembers,
   workspaces,
 } from "@/db/schema";
+import { markProfileDirty } from "@/lib/cache/purge-batcher";
 import { sendEmail } from "@/lib/email";
 import { sha256Hex } from "@/lib/trust/crypto";
 import { isDisposableEmail } from "@/lib/trust/disposable-email";
@@ -108,10 +109,15 @@ function buildAuthInstance() {
           );
 
         for (const ws of ownedWorkspaces) {
-          await db
+          const updatedProfiles = await db
             .update(profiles)
             .set({ isNoindex: false, updatedAt: new Date() })
-            .where(eq(profiles.workspaceId, ws.id));
+            .where(eq(profiles.workspaceId, ws.id))
+            .returning({ id: profiles.id, slug: profiles.slug });
+
+          for (const profile of updatedProfiles) {
+            await markProfileDirty({ profileId: profile.id, slug: profile.slug });
+          }
         }
       },
     },

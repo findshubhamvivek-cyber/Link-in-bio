@@ -1,0 +1,23 @@
+[
+  {
+    "id": "youtube",
+    "label": "YouTube",
+    "frameOrigin": "https://www.youtube-nocookie.com",
+    "sandbox": "allow-scripts allow-same-origin allow-presentation allow-popups",
+    "defaultAspectRatio": "16:9"
+  },
+  {
+    "id": "spotify",
+    "label": "Spotify",
+    "frameOrigin": "https://open.spotify.com",
+    "sandbox": "allow-scripts allow-same-origin allow-popups",
+    "defaultAspectRatio": "compact"
+  },
+  {
+    "id": "vimeo",
+    "label": "Vimeo",
+    "frameOrigin": "https://player.vimeo.com",
+    "sandbox": "allow-scripts allow-same-origin allow-presentation allow-popups",
+    "defaultAspectRatio": "16:9"
+  }
+]

@@ -1,0 +1,39 @@
+{
+  "description": "Cloudflare Cache Rules specification for Linklease public bio edge caching (Free plan + Tiered Cache enabled).",
+  "prerequisites": [
+    "Enable Tiered Cache (Smart Topology) in Cloudflare Caching -> Tiered Cache",
+    "Disable Rocket Loader and Auto Minify HTML in Cloudflare Speed -> Optimization",
+    "Point zone traffic to origin exclusively through Cloudflare Tunnel"
+  ],
+  "rules": [
+    {
+      "name": "Bypass app subdomain and private routes",
+      "expression": "(http.host eq \"app.linklease.co\") or starts_with(http.request.uri.path, \"/api/\") or starts_with(http.request.uri.path, \"/dashboard\") or starts_with(http.request.uri.path, \"/login\") or starts_with(http.request.uri.path, \"/signup\") or starts_with(http.request.uri.path, \"/admin\") or starts_with(http.request.uri.path, \"/claim\") or starts_with(http.request.uri.path, \"/p/\") or starts_with(http.request.uri.path, \"/support\")",
+      "action": "set_cache_settings",
+      "action_parameters": {
+        "cache": false
+      }
+    },
+    {
+      "name": "Bypass RSC requests to prevent HTML cache poisoning",
+      "expression": "any(http.request.headers[\"rsc\"][*] ne \"\") or (http.request.uri.query contains \"_rsc=\")",
+      "action": "set_cache_settings",
+      "action_parameters": {
+        "cache": false
+      }
+    },
+    {
+      "name": "Cache public bio HTML at the edge respecting origin Cache-Control and Cache-Tag",
+      "expression": "(http.host eq \"linklease.co\") and (http.request.method eq \"GET\") and (http.request.uri.path ne \"/\") and not starts_with(http.request.uri.path, \"/_next/\")",
+      "action": "set_cache_settings",
+      "action_parameters": {
+        "cache": true,
+        "origin_error_page_passthru": false,
+        "respect_strong_etags": true,
+        "serve_stale": {
+          "disable_stale_while_updating": false
+        }
+      }
+    }
+  ]
+}

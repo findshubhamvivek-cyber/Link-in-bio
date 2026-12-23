@@ -63,6 +63,7 @@ jobs:
       TURNSTILE_VERIFY_URL: https://challenges.cloudflare.com/turnstile/v0/siteverify
       TURNSTILE_SCRIPT_URL: https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit
       WEB_RISK_API_URL: https://webrisk.googleapis.com/v1/uris:search
+      CF_API_BASE_URL: https://api.cloudflare.com/client/v4
 
     steps:
       - uses: actions/checkout@v4

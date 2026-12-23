@@ -2,6 +2,7 @@ import "dotenv/config";
 import { Worker } from "bullmq";
 import { getEnv } from "@/config/env";
 import { closeDb } from "@/db";
+import { flushDirtyCacheTags } from "@/lib/cache/purge-batcher";
 import { logger } from "@/lib/logger";
 import { closeRedis } from "@/lib/redis";
 import { processUploadedImage } from "./processors/image-processor";
@@ -9,7 +10,9 @@ import { processLinkScanJob } from "./processors/link-scan-processor";
 import {
   closeQueues,
   getBullConnectionConfig,
+  getCachePurgeQueue,
   QUEUE_NAMES,
+  type CachePurgeJobData,
   type ImageProcessingJobData,
   type LinkScanJobData,
 } from "./queues";
@@ -36,7 +39,24 @@ async function startWorker() {
     { connection, concurrency: env.WORKER_LINK_SCAN_CONCURRENCY }
   );
 
-  for (const worker of [imageWorker, linkScanWorker]) {
+  const cachePurgeWorker = new Worker<CachePurgeJobData>(
+    QUEUE_NAMES.CACHE_PURGE,
+    async () => {
+      await flushDirtyCacheTags();
+    },
+    { connection, concurrency: 1 }
+  );
+
+  await getCachePurgeQueue().upsertJobScheduler(
+    "cloudflare-purge-batcher",
+    { every: env.CF_PURGE_INTERVAL_SECONDS * 1000 },
+    {
+      name: "flush-dirty-tags",
+      data: { trigger: "scheduled" },
+    }
+  );
+
+  for (const worker of [imageWorker, linkScanWorker, cachePurgeWorker]) {
     worker.on("failed", (job, err) => {
       logger.error({ queue: worker.name, jobId: job?.id, err }, "Worker job failed");
     });
@@ -47,13 +67,18 @@ async function startWorker() {
       app: env.APP_NAME,
       imageConcurrency: env.WORKER_IMAGE_CONCURRENCY,
       linkScanConcurrency: env.WORKER_LINK_SCAN_CONCURRENCY,
+      purgeIntervalSeconds: env.CF_PURGE_INTERVAL_SECONDS,
     },
     "BullMQ worker started"
   );
 
   const shutdown = async (signal: string) => {
     logger.info({ signal }, "Shutting down BullMQ worker");
-    await Promise.all([imageWorker.close(), linkScanWorker.close()]);
+    await Promise.all([
+      imageWorker.close(),
+      linkScanWorker.close(),
+      cachePurgeWorker.close(),
+    ]);
     await closeQueues();
     await closeRedis();
     await closeDb();

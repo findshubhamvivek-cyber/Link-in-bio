@@ -1,32 +1,75 @@
 import { z } from "zod";
+import socialPlatformsData from "../../../data/social-platforms.json";
 import { DESIGN_TOKENS } from "@/config/design-tokens";
+import { isAllowListedEmbedUrl } from "@/lib/renderer/embeds";
 
 const hexColorSchema = z
   .string()
   .regex(/^#[0-9a-fA-F]{6}$/, "Expected 6-digit hex color");
 
+const safeGradientSchema = z
+  .string()
+  .regex(
+    /^linear-gradient\(\d{1,3}deg,\s*#[0-9a-fA-F]{6}\s+0%,\s*#[0-9a-fA-F]{6}\s+100%\)$/,
+    "Gradient must follow linear-gradient(<deg>deg, #RRGGBB 0%, #RRGGBB 100%)"
+  );
+
 const safeHttpUrlSchema = z
   .string()
   .url()
   .refine(
-    (url) => url.startsWith("https://") || url.startsWith("http://"),
-    "URL must use http or https"
+    (url) =>
+      (url.startsWith("https://") || url.startsWith("http://")) &&
+      !/["'();<>\\\s]/.test(url),
+    "URL must use http or https without unsafe characters"
   );
 
-export const themeSchemaV1 = z.object({
-  v: z.literal(1),
-  headerLayout: z.enum(["classic", "banner"]).default("classic"),
-  backgroundMode: z.enum(["solid", "gradient", "image"]).default("solid"),
-  backgroundValue: z.string().min(1).max(500).default(DESIGN_TOKENS.canvas),
-  surfaceColor: hexColorSchema.default(DESIGN_TOKENS.canvas),
-  textColor: hexColorSchema.default(DESIGN_TOKENS.ink),
-  mutedTextColor: hexColorSchema.default(DESIGN_TOKENS.inkSecondary),
-  accentColor: hexColorSchema.default(DESIGN_TOKENS.brand),
-  borderColor: hexColorSchema.default(DESIGN_TOKENS.border),
-  buttonStyle: z.enum(["flat", "outline", "shadow"]).default("shadow"),
-  buttonRadius: z.enum(["md", "lg", "pill"]).default("lg"),
-  fontPair: z.enum(["jakarta", "editorial", "mono"]).default("jakarta"),
-});
+export const themeSchemaV1 = z
+  .object({
+    v: z.literal(1),
+    headerLayout: z.enum(["classic", "banner"]).default("classic"),
+    backgroundMode: z.enum(["solid", "gradient", "image"]).default("solid"),
+    backgroundValue: z.string().min(1).max(500).default(DESIGN_TOKENS.canvas),
+    bannerColor: hexColorSchema.default(DESIGN_TOKENS.brand),
+    bannerImageUrl: safeHttpUrlSchema.optional(),
+    surfaceColor: hexColorSchema.default(DESIGN_TOKENS.canvas),
+    textColor: hexColorSchema.default(DESIGN_TOKENS.ink),
+    mutedTextColor: hexColorSchema.default(DESIGN_TOKENS.inkSecondary),
+    accentColor: hexColorSchema.default(DESIGN_TOKENS.brand),
+    borderColor: hexColorSchema.default(DESIGN_TOKENS.border),
+    buttonStyle: z.enum(["flat", "outline", "shadow"]).default("shadow"),
+    buttonRadius: z.enum(["md", "lg", "pill"]).default("lg"),
+    fontPair: z.enum(["jakarta", "editorial", "mono"]).default("jakarta"),
+  })
+  .superRefine((val, ctx) => {
+    if (val.backgroundMode === "solid" && !hexColorSchema.safeParse(val.backgroundValue).success) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["backgroundValue"],
+        message: "Solid background must be a 6-digit hex color.",
+      });
+    }
+    if (
+      val.backgroundMode === "gradient" &&
+      !safeGradientSchema.safeParse(val.backgroundValue).success
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["backgroundValue"],
+        message: "Gradient background must use safe two-stop linear-gradient token format.",
+      });
+    }
+    if (
+      val.backgroundMode === "image" &&
+      !safeHttpUrlSchema.safeParse(val.backgroundValue).success
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["backgroundValue"],
+        message: "Image background must be a valid https:// image URL.",
+      });
+    }
+  });
 
 export type ThemeConfig = z.infer<typeof themeSchemaV1>;
 
@@ -35,10 +78,18 @@ export function createDefaultTheme(): ThemeConfig {
 }
 
 export function migrateTheme(raw: unknown): ThemeConfig {
-  if (raw && typeof raw === "object" && (raw as { v?: unknown }).v === 1) {
-    const parsed = themeSchemaV1.safeParse(raw);
-    if (parsed.success) {
-      return parsed.data;
+  if (raw && typeof raw === "object") {
+    const candidate = raw as Record<string, unknown>;
+    if (candidate.v === 1) {
+      const parsed = themeSchemaV1.safeParse(candidate);
+      if (parsed.success) {
+        return parsed.data;
+      }
+    }
+    // Best-effort migration for unversioned legacy objects
+    const migrated = themeSchemaV1.safeParse({ ...candidate, v: 1 });
+    if (migrated.success) {
+      return migrated.data;
     }
   }
   return createDefaultTheme();
@@ -70,6 +121,17 @@ export const customStylesSchema = z
 
 export type CustomStyles = z.infer<typeof customStylesSchema>;
 
+export const linkLayoutSchema = z.enum([
+  "button",
+  "button_caption",
+  "thumbnail_basic",
+  "thumbnail_highlight",
+  "grid_2",
+  "grid_3",
+]);
+
+export type LinkLayout = z.infer<typeof linkLayoutSchema>;
+
 export const linkBlockDataV1Schema = z.object({
   v: z.literal(1),
   subtitle: z.string().max(160).optional(),
@@ -77,17 +139,12 @@ export const linkBlockDataV1Schema = z.object({
   openInNewTab: z.boolean().default(true),
 });
 
-export const socialPlatformSchema = z.enum([
-  "instagram",
-  "youtube",
-  "tiktok",
-  "x",
-  "linkedin",
-  "github",
-  "spotify",
-  "email",
-  "website",
-]);
+const SOCIAL_PLATFORM_IDS = (socialPlatformsData as Array<{ id: string }>).map(
+  (item) => item.id
+) as [string, ...string[]];
+
+export const socialPlatformSchema = z.enum(SOCIAL_PLATFORM_IDS);
+export type SocialPlatform = z.infer<typeof socialPlatformSchema>;
 
 export const socialItemSchema = z.object({
   platform: socialPlatformSchema,
@@ -119,17 +176,31 @@ export const textBlockDataV1Schema = z.object({
 export const dividerBlockDataV1Schema = z.object({
   v: z.literal(1),
   style: z.enum(["line", "space"]).default("line"),
+  label: z.string().max(48).optional(),
 });
 
-export const mediaBlockDataV1Schema = z.object({
-  v: z.literal(1),
-  provider: z.enum(["youtube", "spotify", "vimeo"]),
-  embedUrl: safeHttpUrlSchema,
-});
+export const mediaBlockDataV1Schema = z
+  .object({
+    v: z.literal(1),
+    provider: z.enum(["youtube", "spotify", "vimeo"]),
+    embedUrl: safeHttpUrlSchema,
+    sourceUrl: safeHttpUrlSchema.optional(),
+    aspectRatio: z.enum(["16:9", "compact", "tall"]).default("16:9"),
+  })
+  .superRefine((val, ctx) => {
+    if (!isAllowListedEmbedUrl(val.provider, val.embedUrl)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["embedUrl"],
+        message: "Embed URL must match the allow-listed iframe origin and format.",
+      });
+    }
+  });
 
 export const folderBlockDataV1Schema = z.object({
   v: z.literal(1),
   defaultOpen: z.boolean().default(false),
+  description: z.string().max(160).optional(),
 });
 
 export type BlockType = "LINK" | "SOCIALS" | "TEXT" | "DIVIDER" | "MEDIA" | "FOLDER";
