@@ -3,6 +3,7 @@ import { Worker } from "bullmq";
 import { getEnv } from "@/config/env";
 import { closeDb } from "@/db";
 import { flushDirtyCacheTags } from "@/lib/cache/purge-batcher";
+import { recycleExpiredProspects } from "@/lib/growth/prospect-cleanup";
 import { logger } from "@/lib/logger";
 import { closeRedis } from "@/lib/redis";
 import { processUploadedImage } from "./processors/image-processor";
@@ -11,10 +12,12 @@ import {
   closeQueues,
   getBullConnectionConfig,
   getCachePurgeQueue,
+  getProspectCleanupQueue,
   QUEUE_NAMES,
   type CachePurgeJobData,
   type ImageProcessingJobData,
   type LinkScanJobData,
+  type ProspectCleanupJobData,
 } from "./queues";
 
 async function startWorker() {
@@ -47,6 +50,14 @@ async function startWorker() {
     { connection, concurrency: 1 }
   );
 
+  const prospectCleanupWorker = new Worker<ProspectCleanupJobData>(
+    QUEUE_NAMES.PROSPECT_CLEANUP,
+    async () => {
+      await recycleExpiredProspects();
+    },
+    { connection, concurrency: 1 }
+  );
+
   await getCachePurgeQueue().upsertJobScheduler(
     "cloudflare-purge-batcher",
     { every: env.CF_PURGE_INTERVAL_SECONDS * 1000 },
@@ -56,7 +67,21 @@ async function startWorker() {
     }
   );
 
-  for (const worker of [imageWorker, linkScanWorker, cachePurgeWorker]) {
+  await getProspectCleanupQueue().upsertJobScheduler(
+    "prospect-ttl-cleanup",
+    { every: env.PROSPECT_CLEANUP_INTERVAL_SECONDS * 1000 },
+    {
+      name: "recycle-expired-prospects",
+      data: { trigger: "scheduled" },
+    }
+  );
+
+  for (const worker of [
+    imageWorker,
+    linkScanWorker,
+    cachePurgeWorker,
+    prospectCleanupWorker,
+  ]) {
     worker.on("failed", (job, err) => {
       logger.error({ queue: worker.name, jobId: job?.id, err }, "Worker job failed");
     });
@@ -68,6 +93,7 @@ async function startWorker() {
       imageConcurrency: env.WORKER_IMAGE_CONCURRENCY,
       linkScanConcurrency: env.WORKER_LINK_SCAN_CONCURRENCY,
       purgeIntervalSeconds: env.CF_PURGE_INTERVAL_SECONDS,
+      prospectCleanupIntervalSeconds: env.PROSPECT_CLEANUP_INTERVAL_SECONDS,
     },
     "BullMQ worker started"
   );
@@ -78,6 +104,7 @@ async function startWorker() {
       imageWorker.close(),
       linkScanWorker.close(),
       cachePurgeWorker.close(),
+      prospectCleanupWorker.close(),
     ]);
     await closeQueues();
     await closeRedis();

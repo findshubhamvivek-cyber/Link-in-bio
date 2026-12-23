@@ -128,6 +128,24 @@ const serverEnvSchema = z.object({
   CF_PURGE_MAX_TAGS_PER_REQUEST: z.coerce.number().int().min(1).max(100).default(100),
   CF_PURGE_BACKLOG_ALERT_THRESHOLD: z.coerce.number().int().positive().default(250),
   CF_DIRTY_TAGS_REDIS_KEY: z.string().min(1).default("cf:dirty_tags"),
+
+  PROSPECT_TTL_DAYS: z.coerce.number().int().positive().default(30),
+  PROSPECT_DEFAULT_GRANT_DAYS: z.coerce.number().int().positive().default(180),
+  PROSPECT_CLEANUP_INTERVAL_SECONDS: z.coerce.number().int().min(60).max(86400).default(3600),
+  CLAIM_CODE_TTL_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
+  CLAIM_CODE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  COUPON_CODE_PREFIX: z.string().regex(/^[A-Z0-9]{2,8}$/).default("LL6M"),
+  COUPON_DEFAULT_DURATION_DAYS: z.coerce.number().int().positive().default(180),
+  IMPORTER_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
+  IMPORTER_MAX_BYTES: z.coerce.number().int().min(65536).max(10_485_760).default(2_097_152),
+  IMPORTER_MAX_REDIRECTS: z.coerce.number().int().min(0).max(10).default(5),
+  IMPORTER_ROBOTS_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(3600),
+  RATE_LIMIT_CLAIM_MAX: z.coerce.number().int().positive().default(10),
+  RATE_LIMIT_CLAIM_WINDOW_SECONDS: z.coerce.number().int().positive().default(60),
+  RATE_LIMIT_COUPON_MAX: z.coerce.number().int().positive().default(5),
+  RATE_LIMIT_COUPON_WINDOW_SECONDS: z.coerce.number().int().positive().default(900),
+  RATE_LIMIT_IMPORT_MAX: z.coerce.number().int().positive().default(15),
+  RATE_LIMIT_IMPORT_WINDOW_SECONDS: z.coerce.number().int().positive().default(60),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

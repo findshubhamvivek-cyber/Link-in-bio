@@ -54,6 +54,34 @@ export const abuseReportStatusEnum = pgEnum("abuse_report_status", [
   "DISMISSED",
   "ACTIONED",
 ]);
+export const prospectStatusEnum = pgEnum("prospect_status", [
+  "CREATED",
+  "PREVIEW_VIEWED",
+  "CLAIMED",
+  "OPTED_OUT",
+  "EXPIRED_RECYCLED",
+]);
+export const couponStatusEnum = pgEnum("coupon_status", [
+  "AVAILABLE",
+  "REDEEMED",
+  "REVOKED",
+]);
+export const promoGrantSourceEnum = pgEnum("promo_grant_source", ["CLAIM", "COUPON"]);
+
+export interface TemplateBlockSnapshot {
+  type: "LINK" | "SOCIALS" | "TEXT" | "DIVIDER" | "MEDIA" | "FOLDER";
+  layout: string;
+  title: string;
+  url?: string | null;
+  data: BlockData;
+  customStyles?: CustomStyles | null;
+}
+
+export interface TemplateSnapshot {
+  themePresetId: string;
+  bio: string;
+  blocks: TemplateBlockSnapshot[];
+}
 
 export interface UploadVariants {
   [variantName: string]: {
@@ -358,5 +386,145 @@ export const reservedSlugs = pgTable("reserved_slugs", {
 
 export const disposableEmailDomains = pgTable("disposable_email_domains", {
   domain: citext("domain").primaryKey(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// Phase 3: Growth engine, prospect claims, templates, coupons & promo grants
+export const templates = pgTable("templates", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  slug: citext("slug").notNull().unique(),
+  name: text("name").notNull(),
+  niche: text("niche").notNull(),
+  description: text("description").notNull().default(""),
+  snapshot: jsonb("snapshot").$type<TemplateSnapshot>().notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const prospectClaims = pgTable(
+  "prospect_claims",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    claimTokenHash: text("claim_token_hash").notNull().unique(),
+    previewTokenHash: text("preview_token_hash").notNull().unique(),
+    profileId: uuid("profile_id").references(() => profiles.id, { onDelete: "set null" }),
+    prospectSlug: citext("prospect_slug").notNull(),
+    batchTag: text("batch_tag").notNull().default("default"),
+    grantPlan: planTierEnum("grant_plan").notNull().default("PRO"),
+    grantDays: integer("grant_days").notNull().default(180),
+    sourceUrl: text("source_url"),
+    createdByAdminId: text("created_by_admin_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    previewViews: integer("preview_views").notNull().default(0),
+    status: prospectStatusEnum("status").notNull().default("CREATED"),
+    claimedByUserId: text("claimed_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    claimedWorkspaceId: uuid("claimed_workspace_id").references(() => workspaces.id, {
+      onDelete: "set null",
+    }),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    optedOutAt: timestamp("opted_out_at", { withTimezone: true }),
+    recycledAt: timestamp("recycled_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("prospect_claims_status_expires_idx").on(table.status, table.expiresAt),
+    index("prospect_claims_batch_tag_idx").on(table.batchTag),
+    index("prospect_claims_profile_id_idx").on(table.profileId),
+  ]
+);
+
+export const claimEmailCodes = pgTable(
+  "claim_email_codes",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    claimId: uuid("claim_id")
+      .notNull()
+      .references(() => prospectClaims.id, { onDelete: "cascade" }),
+    email: citext("email").notNull(),
+    codeHash: text("code_hash").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(5),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("claim_email_codes_claim_email_idx").on(table.claimId, table.email)]
+);
+
+export const prospectOptOuts = pgTable(
+  "prospect_opt_outs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    slugHash: text("slug_hash").notNull().unique(),
+    sourceHash: text("source_hash"),
+    optedOutAt: timestamp("opted_out_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("prospect_opt_outs_source_hash_idx").on(table.sourceHash)]
+);
+
+export const coupons = pgTable(
+  "coupons",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    code: citext("code").notNull().unique(),
+    batchTag: text("batch_tag").notNull().default("default"),
+    planGranted: planTierEnum("plan_granted").notNull().default("PRO"),
+    durationDays: integer("duration_days").notNull().default(180),
+    maxRedemptions: integer("max_redemptions").notNull().default(1),
+    redeemedCount: integer("redeemed_count").notNull().default(0),
+    status: couponStatusEnum("status").notNull().default("AVAILABLE"),
+    redeemBy: timestamp("redeem_by", { withTimezone: true }),
+    createdByAdminId: text("created_by_admin_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("coupons_batch_tag_idx").on(table.batchTag),
+    index("coupons_status_idx").on(table.status),
+  ]
+);
+
+export const promoGrants = pgTable(
+  "promo_grants",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    source: promoGrantSourceEnum("source").notNull(),
+    claimId: uuid("claim_id").references(() => prospectClaims.id, {
+      onDelete: "set null",
+    }),
+    couponId: uuid("coupon_id").references(() => coupons.id, {
+      onDelete: "set null",
+    }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    plan: planTierEnum("plan").notNull(),
+    durationDays: integer("duration_days").notNull(),
+    grantedUntil: timestamp("granted_until", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // Enforces strict anti-stacking: at most 1 promo grant per workspace
+    uniqueIndex("promo_grants_workspace_id_unique_idx").on(table.workspaceId),
+    index("promo_grants_user_id_idx").on(table.userId),
+  ]
+);
+
+export const waitlistEntries = pgTable("waitlist_entries", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  email: citext("email").notNull().unique(),
+  source: text("source").notNull().default("organic_signup"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

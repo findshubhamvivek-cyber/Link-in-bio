@@ -10,12 +10,24 @@ export const metadata: Metadata = {
   title: "Sign in",
 };
 
-export default async function LoginPage() {
+function sanitizeNextPath(raw: string | string[] | undefined): string {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (!value || !value.startsWith("/") || value.startsWith("//")) {
+    return "/dashboard";
+  }
+  return value;
+}
+
+export default async function LoginPage(props: {
+  searchParams: Promise<{ next?: string | string[] }>;
+}) {
   const reqHeaders = await headers();
   const env = getEnv();
+  const params = await props.searchParams;
+  const redirectTo = sanitizeNextPath(params.next);
   const session = await getAuth().api.getSession({ headers: reqHeaders });
   if (session?.user?.id) {
-    redirect("/dashboard");
+    redirect(redirectTo);
   }
 
   return (
@@ -27,6 +39,7 @@ export default async function LoginPage() {
       turnstileScriptUrl={env.TURNSTILE_SCRIPT_URL}
       minPasswordLength={env.AUTH_MIN_PASSWORD_LENGTH}
       trialDurationDays={env.TRIAL_DURATION_DAYS}
+      redirectTo={redirectTo}
     />
   );
 }

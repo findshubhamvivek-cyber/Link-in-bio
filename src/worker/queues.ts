@@ -5,6 +5,7 @@ export const QUEUE_NAMES = {
   IMAGE_PROCESSING: "image-processing",
   LINK_SCAN: "link-scan",
   CACHE_PURGE: "cache-purge",
+  PROSPECT_CLEANUP: "prospect-cleanup",
 } as const;
 
 export interface ImageProcessingJobData {
@@ -17,6 +18,10 @@ export interface LinkScanJobData {
 }
 
 export interface CachePurgeJobData {
+  trigger: "scheduled" | "manual";
+}
+
+export interface ProspectCleanupJobData {
   trigger: "scheduled" | "manual";
 }
 
@@ -41,6 +46,7 @@ function getDefaultQueueJobOptions() {
 let imageQueue: Queue<ImageProcessingJobData> | null = null;
 let linkScanQueue: Queue<LinkScanJobData> | null = null;
 let cachePurgeQueue: Queue<CachePurgeJobData> | null = null;
+let prospectCleanupQueue: Queue<ProspectCleanupJobData> | null = null;
 
 export function getImageProcessingQueue(): Queue<ImageProcessingJobData> {
   if (!imageQueue) {
@@ -76,6 +82,23 @@ export function getCachePurgeQueue(): Queue<CachePurgeJobData> {
   return cachePurgeQueue;
 }
 
+export function getProspectCleanupQueue(): Queue<ProspectCleanupJobData> {
+  if (!prospectCleanupQueue) {
+    prospectCleanupQueue = new Queue<ProspectCleanupJobData>(
+      QUEUE_NAMES.PROSPECT_CLEANUP,
+      {
+        connection: getBullConnectionConfig(),
+        defaultJobOptions: {
+          attempts: 2,
+          removeOnComplete: 100,
+          removeOnFail: 200,
+        },
+      }
+    );
+  }
+  return prospectCleanupQueue;
+}
+
 export async function closeQueues(): Promise<void> {
   const closers: Array<Promise<void>> = [];
   if (imageQueue) {
@@ -91,6 +114,11 @@ export async function closeQueues(): Promise<void> {
   if (cachePurgeQueue) {
     const q = cachePurgeQueue;
     cachePurgeQueue = null;
+    closers.push(q.close());
+  }
+  if (prospectCleanupQueue) {
+    const q = prospectCleanupQueue;
+    prospectCleanupQueue = null;
     closers.push(q.close());
   }
   await Promise.all(closers);

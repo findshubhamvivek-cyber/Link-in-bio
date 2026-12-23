@@ -2,9 +2,9 @@ import { TRPCError } from "@trpc/server";
 import { and, asc, count, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { getEnv } from "@/config/env";
-import { blocks, profiles, slugRedirects, uploads } from "@/db/schema";
+import { blocks, profiles, slugRedirects, templates, uploads } from "@/db/schema";
 import { markProfileDirty } from "@/lib/cache/purge-batcher";
-import { getThemePresets } from "@/lib/renderer/presets";
+import { getThemePresetById, getThemePresets } from "@/lib/renderer/presets";
 import {
   createDefaultTheme,
   migrateBlockData,
@@ -290,6 +290,215 @@ export const profileRouter = createTRPCRouter({
       });
 
       return updated;
+    }),
+
+  templates: protectedProcedure.query(async ({ ctx }) => {
+    return ctx.db
+      .select()
+      .from(templates)
+      .where(eq(templates.isActive, true))
+      .orderBy(asc(templates.name));
+  }),
+
+  createFromTemplate: protectedProcedure
+    .input(
+      z.object({
+        templateSlug: z.string().min(1).max(80),
+        slug: z.string().min(2).max(80),
+        displayName: z.string().trim().min(1).max(80),
+        bio: z.string().trim().max(300).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const [countRow] = await ctx.db
+        .select({ total: count() })
+        .from(profiles)
+        .where(eq(profiles.workspaceId, ctx.workspace.id));
+
+      if (Number(countRow?.total ?? 0) >= ctx.workspace.profileLimit) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: `Your plan allows up to ${ctx.workspace.profileLimit} profile(s). Upgrade to add more.`,
+        });
+      }
+
+      const availability = await checkSlugAvailability(input.slug, { db: ctx.db });
+      if (!availability.valid) {
+        throw new TRPCError({
+          code: availability.code === "TAKEN" ? "CONFLICT" : "BAD_REQUEST",
+          message: availability.message,
+        });
+      }
+
+      const [tpl] = await ctx.db
+        .select()
+        .from(templates)
+        .where(and(eq(templates.slug, input.templateSlug), eq(templates.isActive, true)))
+        .limit(1);
+
+      if (!tpl) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Template not found." });
+      }
+
+      const presetTheme = getThemePresetById(tpl.snapshot.themePresetId) ?? createDefaultTheme();
+      const isNoindex =
+        ctx.workspace.subscriptionStatus === "PROSPECT" || !ctx.user.emailVerified;
+
+      const created = await ctx.db.transaction(async (tx) => {
+        const [profile] = await tx
+          .insert(profiles)
+          .values({
+            workspaceId: ctx.workspace.id,
+            slug: availability.normalized,
+            displayName: input.displayName,
+            bio: input.bio ?? tpl.snapshot.bio,
+            theme: presetTheme,
+            isNoindex,
+          })
+          .returning();
+
+        for (let idx = 0; idx < tpl.snapshot.blocks.length; idx++) {
+          const block = tpl.snapshot.blocks[idx];
+          await tx.insert(blocks).values({
+            profileId: profile.id,
+            type: block.type,
+            layout: block.layout,
+            title: block.title,
+            url: block.url ?? null,
+            data: migrateBlockData(block.type, block.data),
+            customStyles: block.customStyles ?? null,
+            orderKey: String(idx + 1).padStart(6, "0"),
+          });
+        }
+
+        return profile;
+      });
+
+      await markProfileDirty({ profileId: created.id, slug: created.slug });
+      return created;
+    }),
+
+  duplicate: protectedProcedure
+    .input(
+      z.object({
+        sourceProfileId: z.string().uuid(),
+        newSlug: z.string().min(2).max(80),
+        newDisplayName: z.string().trim().min(1).max(80).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const [countRow] = await ctx.db
+        .select({ total: count() })
+        .from(profiles)
+        .where(eq(profiles.workspaceId, ctx.workspace.id));
+
+      if (Number(countRow?.total ?? 0) >= ctx.workspace.profileLimit) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: `Your plan allows up to ${ctx.workspace.profileLimit} profile(s). Upgrade to duplicate this page.`,
+        });
+      }
+
+      const [source] = await ctx.db
+        .select()
+        .from(profiles)
+        .where(
+          and(
+            eq(profiles.id, input.sourceProfileId),
+            eq(profiles.workspaceId, ctx.workspace.id)
+          )
+        )
+        .limit(1);
+
+      if (!source) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Source profile not found." });
+      }
+
+      const availability = await checkSlugAvailability(input.newSlug, { db: ctx.db });
+      if (!availability.valid) {
+        throw new TRPCError({
+          code: availability.code === "TAKEN" ? "CONFLICT" : "BAD_REQUEST",
+          message: availability.message,
+        });
+      }
+
+      const sourceBlocks = await ctx.db
+        .select()
+        .from(blocks)
+        .where(eq(blocks.profileId, source.id))
+        .orderBy(asc(blocks.orderKey), asc(blocks.createdAt));
+
+      const isNoindex =
+        ctx.workspace.subscriptionStatus === "PROSPECT" || !ctx.user.emailVerified;
+
+      const duplicated = await ctx.db.transaction(async (tx) => {
+        const [created] = await tx
+          .insert(profiles)
+          .values({
+            workspaceId: ctx.workspace.id,
+            slug: availability.normalized,
+            displayName: input.newDisplayName ?? `${source.displayName} (Copy)`,
+            bio: source.bio,
+            avatarUploadId: source.avatarUploadId,
+            theme: migrateTheme(source.theme),
+            seo: source.seo,
+            settings: source.settings,
+            isNoindex,
+          })
+          .returning();
+
+        // Insert top-level blocks (including folders) first so folder UUIDs can be remapped
+        const folderIdMap = new Map<string, string>();
+        const topLevel = sourceBlocks.filter((b) => !b.parentFolderId);
+        const children = sourceBlocks.filter((b) => Boolean(b.parentFolderId));
+
+        for (const item of topLevel) {
+          const [inserted] = await tx
+            .insert(blocks)
+            .values({
+              profileId: created.id,
+              parentFolderId: null,
+              orderKey: item.orderKey,
+              type: item.type,
+              layout: item.layout,
+              title: item.title,
+              url: item.url,
+              thumbnailUploadId: item.thumbnailUploadId,
+              data: migrateBlockData(item.type, item.data),
+              customStyles: item.customStyles,
+              isHidden: item.isHidden,
+            })
+            .returning({ id: blocks.id });
+
+          if (item.type === "FOLDER") {
+            folderIdMap.set(item.id, inserted.id);
+          }
+        }
+
+        for (const child of children) {
+          const mappedFolderId = child.parentFolderId
+            ? (folderIdMap.get(child.parentFolderId) ?? null)
+            : null;
+          await tx.insert(blocks).values({
+            profileId: created.id,
+            parentFolderId: mappedFolderId,
+            orderKey: child.orderKey,
+            type: child.type,
+            layout: child.layout,
+            title: child.title,
+            url: child.url,
+            thumbnailUploadId: child.thumbnailUploadId,
+            data: migrateBlockData(child.type, child.data),
+            customStyles: child.customStyles,
+            isHidden: child.isHidden,
+          });
+        }
+
+        return created;
+      });
+
+      await markProfileDirty({ profileId: duplicated.id, slug: duplicated.slug });
+      return duplicated;
     }),
 
   delete: protectedProcedure

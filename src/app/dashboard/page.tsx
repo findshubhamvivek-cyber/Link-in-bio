@@ -46,6 +46,7 @@ export default async function DashboardPage() {
       publicBaseUrl={env.PUBLIC_URL}
       liteMaxLinks={env.LITE_MAX_LINKS}
       slugMinLength={env.SLUG_MIN_LENGTH}
+      couponPrefix={env.COUPON_CODE_PREFIX}
       themePresets={getThemePresets()}
       socialPlatforms={getSocialPlatformOptions()}
       embedProviders={getEmbedProviders()}

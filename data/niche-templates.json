@@ -1,0 +1,184 @@
+[
+  {
+    "slug": "creator-studio",
+    "name": "Creator Studio",
+    "niche": "Creator",
+    "description": "Balanced layout for video creators, newsletter writers, and brand partnerships.",
+    "snapshot": {
+      "themePresetId": "terracotta-studio",
+      "bio": "Weekly videos, notes, and curated recommendations.",
+      "blocks": [
+        {
+          "type": "LINK",
+          "layout": "thumbnail_highlight",
+          "title": "Latest Video Release",
+          "url": "https://youtube.com",
+          "data": { "v": 1, "subtitle": "Watch the full episode", "badge": "New", "openInNewTab": true }
+        },
+        {
+          "type": "LINK",
+          "layout": "button_caption",
+          "title": "Join the Weekly Newsletter",
+          "url": "https://substack.com",
+          "data": { "v": 1, "subtitle": "One concise essay every Sunday", "openInNewTab": true }
+        },
+        {
+          "type": "DIVIDER",
+          "layout": "line",
+          "title": "Resources",
+          "data": { "v": 1, "style": "line", "label": "Resources" }
+        },
+        {
+          "type": "LINK",
+          "layout": "grid_2",
+          "title": "Gear & Setup",
+          "url": "https://kit.co",
+          "data": { "v": 1, "openInNewTab": true }
+        },
+        {
+          "type": "LINK",
+          "layout": "grid_2",
+          "title": "Work With Me",
+          "url": "https://cal.com",
+          "data": { "v": 1, "openInNewTab": true }
+        }
+      ]
+    }
+  },
+  {
+    "slug": "indie-developer",
+    "name": "Indie Builder",
+    "niche": "Developer",
+    "description": "Sharp monospace showcase for software products, open source, and technical writing.",
+    "snapshot": {
+      "themePresetId": "midnight-mono",
+      "bio": "Shipping focused developer tools and writing engineering notes.",
+      "blocks": [
+        {
+          "type": "LINK",
+          "layout": "button_caption",
+          "title": "Current Product",
+          "url": "https://github.com",
+          "data": { "v": 1, "subtitle": "Try the live release", "badge": "Live", "openInNewTab": true }
+        },
+        {
+          "type": "LINK",
+          "layout": "button",
+          "title": "Open Source Repositories",
+          "url": "https://github.com",
+          "data": { "v": 1, "openInNewTab": true }
+        },
+        {
+          "type": "TEXT",
+          "layout": "card",
+          "title": "Now Building",
+          "data": { "v": 1, "body": "Focused on fast web tooling, reliable infrastructure, and clean interfaces.", "align": "left" }
+        }
+      ]
+    }
+  },
+  {
+    "slug": "wellness-coach",
+    "name": "Wellness & Coaching",
+    "niche": "Fitness & Wellness",
+    "description": "Warm botanical aesthetic for coaching programs, class schedules, and client guides.",
+    "snapshot": {
+      "themePresetId": "sage-atelier",
+      "bio": "Sustainable training plans, mobility routines, and 1:1 coaching.",
+      "blocks": [
+        {
+          "type": "LINK",
+          "layout": "button_caption",
+          "title": "Apply for 1:1 Coaching",
+          "url": "https://cal.com",
+          "data": { "v": 1, "subtitle": "Limited spots each month", "badge": "Open", "openInNewTab": true }
+        },
+        {
+          "type": "LINK",
+          "layout": "button",
+          "title": "4-Week Starter Program",
+          "url": "https://notion.so",
+          "data": { "v": 1, "openInNewTab": true }
+        },
+        {
+          "type": "DIVIDER",
+          "layout": "line",
+          "title": "Free Guides",
+          "data": { "v": 1, "style": "line", "label": "Free Guides" }
+        },
+        {
+          "type": "TEXT",
+          "layout": "card",
+          "title": "Weekly Office Hours",
+          "data": { "v": 1, "body": "New mobility sessions drop every Tuesday morning.", "align": "center" }
+        }
+      ]
+    }
+  },
+  {
+    "slug": "editorial-writer",
+    "name": "Editorial Portfolio",
+    "niche": "Writer & Consultant",
+    "description": "Bookish serif presentation for essays, speaking engagements, and advisory calls.",
+    "snapshot": {
+      "themePresetId": "editorial-ink",
+      "bio": "Essays on strategy, product craft, and independent publishing.",
+      "blocks": [
+        {
+          "type": "LINK",
+          "layout": "button_caption",
+          "title": "Read Selected Essays",
+          "url": "https://substack.com",
+          "data": { "v": 1, "subtitle": "Archive of long-form pieces", "openInNewTab": true }
+        },
+        {
+          "type": "LINK",
+          "layout": "button",
+          "title": "Book an Advisory Session",
+          "url": "https://cal.com",
+          "data": { "v": 1, "openInNewTab": true }
+        },
+        {
+          "type": "LINK",
+          "layout": "button",
+          "title": "Press & Speaking Kit",
+          "url": "https://notion.so",
+          "data": { "v": 1, "openInNewTab": true }
+        }
+      ]
+    }
+  },
+  {
+    "slug": "visual-artist",
+    "name": "Visual & Photo Studio",
+    "niche": "Photography & Design",
+    "description": "Airy sunlit layout with 2-column portfolio tiles and booking inquiry links.",
+    "snapshot": {
+      "themePresetId": "warm-linen",
+      "bio": "Editorial photography, art direction, and limited print editions.",
+      "blocks": [
+        {
+          "type": "LINK",
+          "layout": "grid_2",
+          "title": "Selected Commissions",
+          "url": "https://behance.net",
+          "data": { "v": 1, "openInNewTab": true }
+        },
+        {
+          "type": "LINK",
+          "layout": "grid_2",
+          "title": "Print Editions",
+          "url": "https://dribbble.com",
+          "data": { "v": 1, "badge": "Limited", "openInNewTab": true }
+        },
+        {
+          "type": "LINK",
+          "layout": "button_caption",
+          "title": "Commission & Booking Inquiry",
+          "url": "https://cal.com",
+          "data": { "v": 1, "subtitle": "Available for editorial & commercial shoots", "openInNewTab": true }
+        }
+      ]
+    }
+  }
+]

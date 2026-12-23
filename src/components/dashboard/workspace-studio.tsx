@@ -45,6 +45,7 @@ interface WorkspaceStudioProps {
   publicBaseUrl: string;
   liteMaxLinks: number;
   slugMinLength: number;
+  couponPrefix: string;
   themePresets: ThemePreset[];
   socialPlatforms: SocialPlatformOption[];
   embedProviders: EmbedProviderSpec[];
@@ -56,6 +57,7 @@ export function WorkspaceStudio({
   publicBaseUrl,
   liteMaxLinks,
   slugMinLength,
+  couponPrefix,
   themePresets,
   socialPlatforms,
   embedProviders,
@@ -67,6 +69,8 @@ export function WorkspaceStudio({
   const workspaceQuery = useQuery(trpc.workspace.current.queryOptions());
   const profilesQuery = useQuery(trpc.profile.list.queryOptions());
   const uploadConfigQuery = useQuery(trpc.upload.config.queryOptions());
+  const templatesQuery = useQuery(trpc.profile.templates.queryOptions());
+  const myGrantQuery = useQuery(trpc.coupon.myGrant.queryOptions());
 
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<StudioTab>("content");
@@ -87,6 +91,7 @@ export function WorkspaceStudio({
   const [newSlug, setNewSlug] = useState("");
   const [newDisplayName, setNewDisplayName] = useState("");
   const [newBio, setNewBio] = useState("");
+  const [selectedTemplateSlug, setSelectedTemplateSlug] = useState("");
   const [profileError, setProfileError] = useState<string | null>(null);
 
   const slugCheckQuery = useQuery({
@@ -138,6 +143,7 @@ export function WorkspaceStudio({
         setNewSlug("");
         setNewDisplayName("");
         setNewBio("");
+        setSelectedTemplateSlug("");
         setProfileError(null);
         setShowCreateProfile(false);
         resetAllDrafts();
@@ -146,6 +152,44 @@ export function WorkspaceStudio({
         setSelectedProfileId(created.id);
       },
       onError: (err) => setProfileError(err.message),
+    })
+  );
+
+  const createFromTemplateMutation = useMutation(
+    trpc.profile.createFromTemplate.mutationOptions({
+      onSuccess: async (created) => {
+        setNewSlug("");
+        setNewDisplayName("");
+        setNewBio("");
+        setSelectedTemplateSlug("");
+        setProfileError(null);
+        setShowCreateProfile(false);
+        resetAllDrafts();
+        await queryClient.invalidateQueries({ queryKey: trpc.profile.list.queryKey() });
+        await queryClient.invalidateQueries({ queryKey: trpc.workspace.current.queryKey() });
+        setSelectedProfileId(created.id);
+      },
+      onError: (err) => setProfileError(err.message),
+    })
+  );
+
+  const duplicateProfileMutation = useMutation(
+    trpc.profile.duplicate.mutationOptions({
+      onSuccess: async (duplicated) => {
+        resetAllDrafts();
+        await queryClient.invalidateQueries({ queryKey: trpc.profile.list.queryKey() });
+        await queryClient.invalidateQueries({ queryKey: trpc.workspace.current.queryKey() });
+        setSelectedProfileId(duplicated.id);
+      },
+    })
+  );
+
+  const redeemCouponMutation = useMutation(
+    trpc.coupon.redeem.mutationOptions({
+      onSuccess: async () => {
+        await queryClient.invalidateQueries({ queryKey: trpc.workspace.current.queryKey() });
+        await queryClient.invalidateQueries({ queryKey: trpc.coupon.myGrant.queryKey() });
+      },
     })
   );
 
@@ -264,6 +308,15 @@ export function WorkspaceStudio({
   function handleCreateProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setProfileError(null);
+    if (selectedTemplateSlug) {
+      createFromTemplateMutation.mutate({
+        templateSlug: selectedTemplateSlug,
+        slug: newSlug.trim(),
+        displayName: newDisplayName.trim(),
+        bio: newBio.trim() || undefined,
+      });
+      return;
+    }
     createProfileMutation.mutate({
       slug: newSlug.trim(),
       displayName: newDisplayName.trim(),
@@ -462,6 +515,13 @@ export function WorkspaceStudio({
           </div>
 
           <div className="flex items-center gap-2">
+            {user.role === "ADMIN" ? (
+              <Link href="/admin/prospects">
+                <Button type="button" variant="secondary" size="sm">
+                  Admin
+                </Button>
+              </Link>
+            ) : null}
             <Button
               type="button"
               variant="secondary"
@@ -629,6 +689,44 @@ export function WorkspaceStudio({
             </div>
 
             <form onSubmit={handleCreateProfile} className="mt-5 space-y-4">
+              {templatesQuery.data && templatesQuery.data.length > 0 ? (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-[var(--color-ink-secondary)]">
+                    Start from a niche template (optional)
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTemplateSlug("")}
+                      className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                        selectedTemplateSlug === ""
+                          ? "border-[var(--color-ink)] bg-[var(--color-ink)] text-white"
+                          : "border-[var(--color-border-strong)] bg-[var(--color-canvas)] hover:bg-[var(--color-surface)]"
+                      }`}
+                    >
+                      Blank page
+                    </button>
+                    {templatesQuery.data.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTemplateSlug(tpl.slug);
+                          if (!newBio) setNewBio(tpl.snapshot.bio);
+                        }}
+                        className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                          selectedTemplateSlug === tpl.slug
+                            ? "border-[var(--color-brand)] bg-[var(--color-brand-tint)] text-[var(--color-brand-active)]"
+                            : "border-[var(--color-border-strong)] bg-[var(--color-canvas)] hover:bg-[var(--color-surface)]"
+                        }`}
+                      >
+                        {tpl.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <label
@@ -696,9 +794,18 @@ export function WorkspaceStudio({
                 <p className="text-sm text-[var(--color-danger)]">{profileError}</p>
               ) : null}
 
-              <Button type="submit" disabled={createProfileMutation.isPending}>
+              <Button
+                type="submit"
+                disabled={
+                  createProfileMutation.isPending || createFromTemplateMutation.isPending
+                }
+              >
                 <Plus className="h-4 w-4" />
-                {createProfileMutation.isPending ? "Creating..." : "Create profile"}
+                {createProfileMutation.isPending || createFromTemplateMutation.isPending
+                  ? "Creating..."
+                  : selectedTemplateSlug
+                    ? "Create from template"
+                    : "Create profile"}
               </Button>
             </form>
           </Card>
@@ -760,6 +867,9 @@ export function WorkspaceStudio({
                   }}
                   appName={appName}
                   liteMaxLinks={liteMaxLinks}
+                  couponPrefix={couponPrefix}
+                  canDuplicate={canCreateMoreProfiles}
+                  existingPromoGrant={myGrantQuery.data ?? null}
                   uploadConfig={uploadConfig}
                   slugValue={effectiveSlug}
                   displayNameValue={effectiveDisplayName}
@@ -771,6 +881,8 @@ export function WorkspaceStudio({
                   liteLinkIdsValue={effectiveLiteLinkIds}
                   isSaving={updateProfileMutation.isPending}
                   isDeleting={deleteProfileMutation.isPending}
+                  isDuplicating={duplicateProfileMutation.isPending}
+                  isRedeemingCoupon={redeemCouponMutation.isPending}
                   avatarUploading={avatarUploading}
                   message={settingsMessage}
                   onSlugChange={setEditSlugDraft}
@@ -792,6 +904,15 @@ export function WorkspaceStudio({
                   onSaveProfile={(e) => void handleSaveSettings(e)}
                   onAvatarChange={(e) => void handleAvatarFileChange(e)}
                   onRemoveAvatar={() => void handleRemoveAvatar()}
+                  onDuplicateProfile={async (targetSlug) => {
+                    await duplicateProfileMutation.mutateAsync({
+                      sourceProfileId: activeProfile.id,
+                      newSlug: targetSlug,
+                    });
+                  }}
+                  onRedeemCoupon={async (code) => {
+                    await redeemCouponMutation.mutateAsync({ code });
+                  }}
                   onDeleteProfile={() =>
                     deleteProfileMutation.mutate({ profileId: activeProfile.id })
                   }

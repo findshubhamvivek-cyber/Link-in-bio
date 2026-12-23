@@ -1,11 +1,13 @@
 "use client";
 
-import { ArrowRight, ShieldCheck } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import { ArrowRight, CheckCircle2, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button, Card, Input } from "@/components/ui/primitives";
 import { authClient } from "@/lib/auth-client";
+import { useTRPC } from "@/trpc/client";
 
 declare global {
   interface Window {
@@ -27,6 +29,9 @@ interface AuthFormProps {
   turnstileScriptUrl: string;
   minPasswordLength: number;
   trialDurationDays: number;
+  redirectTo?: string;
+  organicSignupEnabled?: boolean;
+  couponPrefix?: string;
 }
 
 export function AuthForm({
@@ -37,13 +42,21 @@ export function AuthForm({
   turnstileScriptUrl,
   minPasswordLength,
   trialDurationDays,
+  redirectTo = "/dashboard",
+  organicSignupEnabled = true,
+  couponPrefix = "LL6M",
 }: AuthFormProps) {
   const router = useRouter();
+  const trpc = useTRPC();
+  const redeemCouponMutation = useMutation(trpc.coupon.redeem.mutationOptions());
+
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [promoCode, setPromoCode] = useState("");
   const [totpCode, setTotpCode] = useState("");
   const [needsTotp, setNeedsTotp] = useState(false);
+  const [waitlistJoined, setWaitlistJoined] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -80,6 +93,32 @@ export function AuthForm({
     };
   }, [turnstileSiteKey, turnstileScriptUrl]);
 
+  async function handleWaitlistSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    try {
+      const response = await fetch("/api/waitlist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: email.trim(),
+          turnstileToken: turnstileToken || undefined,
+        }),
+      });
+      const data = (await response.json()) as { joined?: boolean; error?: string };
+      if (!response.ok) {
+        setError(data.error ?? "Could not join waitlist.");
+        return;
+      }
+      setWaitlistJoined(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
@@ -108,7 +147,16 @@ export function AuthForm({
           return;
         }
 
-        router.push("/dashboard");
+        // Redeem optional standalone promo coupon immediately after signup
+        if (promoCode.trim().length > 0) {
+          try {
+            await redeemCouponMutation.mutateAsync({ code: promoCode.trim() });
+          } catch {
+            // Account is already created; user can retry code in Studio Settings
+          }
+        }
+
+        router.push(redirectTo);
         router.refresh();
         return;
       }
@@ -135,7 +183,7 @@ export function AuthForm({
         return;
       }
 
-      router.push("/dashboard");
+      router.push(redirectTo);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
@@ -157,7 +205,7 @@ export function AuthForm({
         setError(result.error.message ?? "Invalid verification code.");
         return;
       }
-      router.push("/dashboard");
+      router.push(redirectTo);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Verification failed.");
@@ -172,7 +220,7 @@ export function AuthForm({
     try {
       const result = await authClient.signIn.social({
         provider: "google",
-        callbackURL: "/dashboard",
+        callbackURL: redirectTo,
       });
       if (result.error) {
         setError(result.error.message ?? "Google sign-in failed.");
@@ -183,6 +231,8 @@ export function AuthForm({
       setSubmitting(false);
     }
   }
+
+  const showWaitlist = mode === "signup" && !organicSignupEnabled;
 
   return (
     <div className="min-h-screen bg-[var(--color-surface)] px-4 py-12 flex flex-col items-center justify-center">
@@ -195,7 +245,75 @@ export function AuthForm({
       </Link>
 
       <Card className="w-full max-w-[440px] p-8 shadow-[var(--shadow-elevated)]">
-        {needsTotp ? (
+        {showWaitlist ? (
+          waitlistJoined ? (
+            <div className="space-y-4 text-center">
+              <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-full bg-[var(--color-success-tint)] text-[var(--color-success)]">
+                <CheckCircle2 className="h-6 w-6" />
+              </div>
+              <h1 className="text-2xl font-bold tracking-[-0.025em]">
+                You&apos;re on the waitlist
+              </h1>
+              <p className="text-sm text-[var(--color-ink-secondary)]">
+                We&apos;ll notify <strong>{email}</strong> as soon as open registration launches.
+                Already received a personal claim link? Open it directly to activate your page now.
+              </p>
+              <Link href="/login" className="inline-block pt-1">
+                <Button variant="secondary" size="md">
+                  Sign in to existing account
+                </Button>
+              </Link>
+            </div>
+          ) : (
+            <form onSubmit={handleWaitlistSubmit} className="space-y-5">
+              <div className="space-y-1.5">
+                <h1 className="text-2xl font-bold tracking-[-0.025em]">
+                  Join early access
+                </h1>
+                <p className="text-sm text-[var(--color-ink-secondary)]">
+                  {appName} is currently onboarding creators by invite. Join the waitlist to get
+                  notified when public signups open.
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="waitlist-email" className="block text-sm font-medium">
+                  Email address
+                </label>
+                <Input
+                  id="waitlist-email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="Email address"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+              </div>
+              {turnstileSiteKey ? <div ref={turnstileRef} className="pt-1" /> : null}
+              {error ? (
+                <p
+                  role="alert"
+                  className="rounded-[var(--radius-md)] bg-[var(--color-danger-tint)] px-3.5 py-2.5 text-sm text-[var(--color-danger)]"
+                >
+                  {error}
+                </p>
+              ) : null}
+              <Button type="submit" size="lg" className="w-full" disabled={submitting}>
+                {submitting ? "Joining..." : "Join waitlist"}
+                <ArrowRight className="h-4 w-4" />
+              </Button>
+              <p className="text-center text-sm text-[var(--color-ink-secondary)]">
+                Already have an account?{" "}
+                <Link
+                  href="/login"
+                  className="font-semibold text-[var(--color-ink)] underline underline-offset-4"
+                >
+                  Sign in
+                </Link>
+              </p>
+            </form>
+          )
+        ) : needsTotp ? (
           <form onSubmit={handleTotpSubmit} className="space-y-5">
             <div className="space-y-1.5">
               <div className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--color-brand-tint)] text-[var(--color-brand)]">
@@ -296,6 +414,21 @@ export function AuthForm({
                   required
                 />
               </div>
+
+              {mode === "signup" ? (
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-promo-code" className="block text-sm font-medium">
+                    Promo code <span className="text-[var(--color-ink-tertiary)]">(optional)</span>
+                  </label>
+                  <Input
+                    id="auth-promo-code"
+                    type="text"
+                    placeholder={`${couponPrefix}-XXXX-XXXX`}
+                    value={promoCode}
+                    onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                  />
+                </div>
+              ) : null}
 
               {turnstileSiteKey ? <div ref={turnstileRef} className="pt-1" /> : null}
 

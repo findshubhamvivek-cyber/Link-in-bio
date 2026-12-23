@@ -2,7 +2,13 @@ import "dotenv/config";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { closeDb, getDb } from "./index";
-import { disposableEmailDomains, featureFlags, reservedSlugs } from "./schema";
+import {
+  disposableEmailDomains,
+  featureFlags,
+  reservedSlugs,
+  templates,
+  type TemplateSnapshot,
+} from "./schema";
 
 interface ReservedSlugSeed {
   slug: string;
@@ -15,14 +21,23 @@ interface FeatureFlagSeed {
   description: string;
 }
 
+interface TemplateSeed {
+  slug: string;
+  name: string;
+  niche: string;
+  description: string;
+  snapshot: TemplateSnapshot;
+}
+
 export async function seedDatabase(): Promise<void> {
   const db = getDb();
   const dataDir = path.resolve(process.cwd(), "data");
 
-  const [reservedRaw, disposableRaw, flagsRaw] = await Promise.all([
+  const [reservedRaw, disposableRaw, flagsRaw, templatesRaw] = await Promise.all([
     readFile(path.join(dataDir, "reserved-slugs.json"), "utf-8"),
     readFile(path.join(dataDir, "disposable-email-domains.json"), "utf-8"),
     readFile(path.join(dataDir, "feature-flags.json"), "utf-8"),
+    readFile(path.join(dataDir, "niche-templates.json"), "utf-8"),
   ]);
 
   const reservedRows = JSON.parse(reservedRaw) as ReservedSlugSeed[];
@@ -30,6 +45,7 @@ export async function seedDatabase(): Promise<void> {
     domain: domain.trim().toLowerCase(),
   }));
   const flagRows = JSON.parse(flagsRaw) as FeatureFlagSeed[];
+  const templateRows = JSON.parse(templatesRaw) as TemplateSeed[];
 
   if (reservedRows.length > 0) {
     await db
@@ -50,6 +66,13 @@ export async function seedDatabase(): Promise<void> {
       .insert(featureFlags)
       .values(flagRows)
       .onConflictDoNothing({ target: featureFlags.key });
+  }
+
+  if (templateRows.length > 0) {
+    await db
+      .insert(templates)
+      .values(templateRows)
+      .onConflictDoNothing({ target: templates.slug });
   }
 }
 

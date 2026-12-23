@@ -17,6 +17,7 @@ import {
   workspaceMembers,
   workspaces,
 } from "@/db/schema";
+import { isClaimSignupBypassActive } from "@/lib/auth-context";
 import { markProfileDirty } from "@/lib/cache/purge-batcher";
 import { sendEmail } from "@/lib/email";
 import { sha256Hex } from "@/lib/trust/crypto";
@@ -142,11 +143,13 @@ function buildAuthInstance() {
       user: {
         create: {
           before: async (user) => {
-            const signupEnabled = await isFeatureEnabled("organic_signup_enabled", db);
-            if (!signupEnabled) {
-              throw new APIError("FORBIDDEN", {
-                message: "Self-serve signup is currently paused.",
-              });
+            if (!isClaimSignupBypassActive()) {
+              const signupEnabled = await isFeatureEnabled("organic_signup_enabled", db);
+              if (!signupEnabled) {
+                throw new APIError("FORBIDDEN", {
+                  message: "Self-serve signup is currently paused.",
+                });
+              }
             }
             if (await isDisposableEmail(user.email, db)) {
               throw new APIError("BAD_REQUEST", {

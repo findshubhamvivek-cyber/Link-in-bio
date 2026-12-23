@@ -5,6 +5,7 @@ import { AuthForm } from "@/components/auth/auth-form";
 import { clientEnv } from "@/config/client-env";
 import { getEnv } from "@/config/env";
 import { getAuth } from "@/lib/auth";
+import { isFeatureEnabled } from "@/lib/trust/feature-flags";
 
 export const metadata: Metadata = {
   title: "Create account",
@@ -18,6 +19,8 @@ export default async function SignupPage() {
     redirect("/dashboard");
   }
 
+  const organicSignupEnabled = await isFeatureEnabled("organic_signup_enabled");
+
   return (
     <AuthForm
       mode="signup"
@@ -27,6 +30,8 @@ export default async function SignupPage() {
       turnstileScriptUrl={env.TURNSTILE_SCRIPT_URL}
       minPasswordLength={env.AUTH_MIN_PASSWORD_LENGTH}
       trialDurationDays={env.TRIAL_DURATION_DAYS}
+      organicSignupEnabled={organicSignupEnabled}
+      couponPrefix={env.COUPON_CODE_PREFIX}
     />
   );
 }
