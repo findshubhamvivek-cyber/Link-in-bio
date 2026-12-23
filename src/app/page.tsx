@@ -35,6 +35,12 @@ export default async function HomePage() {
           </Link>
 
           <nav className="flex items-center gap-3" aria-label="Primary">
+            <Link
+              href="/pricing"
+              className="inline-flex h-11 items-center rounded-full px-4 text-sm font-semibold text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface)]"
+            >
+              Pricing
+            </Link>
             {signedIn ? (
               <Link
                 href="/dashboard"
@@ -85,14 +91,12 @@ export default async function HomePage() {
                   : `Start your ${env.TRIAL_DURATION_DAYS}-day trial`}
                 <ArrowRight className="h-4 w-4" />
               </Link>
-              {!signedIn ? (
-                <Link
-                  href="/login"
-                  className="inline-flex h-12 items-center rounded-full border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-6 text-[15px] font-semibold text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface)]"
-                >
-                  Sign in
-                </Link>
-              ) : null}
+              <Link
+                href="/pricing"
+                className="inline-flex h-12 items-center rounded-full border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-6 text-[15px] font-semibold text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface)]"
+              >
+                View pricing
+              </Link>
             </div>
             <p className="text-sm text-[var(--color-ink-tertiary)]">
               No card required to start. Keep your handle and links safe even if you pause later.
@@ -184,6 +188,28 @@ export default async function HomePage() {
           </div>
         </section>
       </main>
+
+      <footer className="border-t border-[var(--color-border)] bg-[var(--color-surface)]">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-8 text-xs text-[var(--color-ink-secondary)]">
+          <span>
+            &copy; {new Date().getUTCFullYear()} {env.LEGAL_ENTITY_NAME}
+          </span>
+          <nav className="flex flex-wrap items-center gap-5" aria-label="Footer">
+            <Link href="/pricing" className="hover:text-[var(--color-ink)] hover:underline">
+              Pricing
+            </Link>
+            <Link href="/support" className="hover:text-[var(--color-ink)] hover:underline">
+              Support &amp; Report
+            </Link>
+            <Link href="/privacy" className="hover:text-[var(--color-ink)] hover:underline">
+              Privacy Policy
+            </Link>
+            <Link href="/terms" className="hover:text-[var(--color-ink)] hover:underline">
+              Terms of Service
+            </Link>
+          </nav>
+        </div>
+      </footer>
     </div>
   );
 }

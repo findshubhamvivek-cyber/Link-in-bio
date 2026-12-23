@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, CheckCircle2, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -32,6 +32,7 @@ interface AuthFormProps {
   redirectTo?: string;
   organicSignupEnabled?: boolean;
   couponPrefix?: string;
+  referredBySlug?: string;
 }
 
 export function AuthForm({
@@ -45,10 +46,13 @@ export function AuthForm({
   redirectTo = "/dashboard",
   organicSignupEnabled = true,
   couponPrefix = "LL6M",
+  referredBySlug,
 }: AuthFormProps) {
   const router = useRouter();
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const redeemCouponMutation = useMutation(trpc.coupon.redeem.mutationOptions());
+  const recordReferralMutation = useMutation(trpc.account.recordReferral.mutationOptions());
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -156,6 +160,16 @@ export function AuthForm({
           }
         }
 
+        // Attribute Lite badge referral if visitor arrived via /signup?ref=<slug>
+        if (referredBySlug) {
+          try {
+            await recordReferralMutation.mutateAsync({ slug: referredBySlug });
+          } catch {
+            // Non-blocking referral attribution
+          }
+        }
+
+        queryClient.clear();
         router.push(redirectTo);
         router.refresh();
         return;
@@ -183,6 +197,7 @@ export function AuthForm({
         return;
       }
 
+      queryClient.clear();
       router.push(redirectTo);
       router.refresh();
     } catch (err) {

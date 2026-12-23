@@ -1,0 +1,14 @@
+{
+  "meta": {
+    "label": "Meta Pixel",
+    "scriptOrigin": "https://connect.facebook.net",
+    "connectOrigin": "https://www.facebook.com",
+    "scriptUrl": "https://connect.facebook.net/en_US/fbevents.js"
+  },
+  "ga4": {
+    "label": "Google Analytics 4",
+    "scriptOrigin": "https://www.googletagmanager.com",
+    "connectOrigin": "https://www.google-analytics.com",
+    "scriptUrlPrefix": "https://www.googletagmanager.com/gtag/js?id="
+  }
+}

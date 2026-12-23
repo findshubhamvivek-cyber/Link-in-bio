@@ -311,12 +311,14 @@ export function ProfileRenderer(props: ProfileRendererProps) {
   const vm = buildProfileViewModel(props);
   const themeVars = buildThemeCssVarsMap(profile.theme, mode) as CSSProperties;
 
+  const Container = isPreview ? "div" : "main";
+
   return (
     <div
       className={`ll-bio-shell ${vm.isLite ? "ll-mode-lite" : "ll-mode-full"}`}
       style={themeVars}
     >
-      <main className="ll-bio-container">
+      <Container className="ll-bio-container">
         <header
           className={
             vm.headerLayout === "banner" ? "ll-bio-header ll-header-banner" : "ll-bio-header"
@@ -381,7 +383,7 @@ export function ProfileRenderer(props: ProfileRendererProps) {
             </a>
           ) : null}
         </footer>
-      </main>
+      </Container>
     </div>
   );
 }

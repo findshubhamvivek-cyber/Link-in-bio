@@ -7,6 +7,7 @@ export interface SendEmailInput {
   html: string;
   text: string;
   idempotencyKey?: string;
+  headers?: Record<string, string>;
 }
 
 export interface SendEmailResult {
@@ -39,24 +40,29 @@ export async function sendEmail(
     return { sent: false, providerMessageId: null, skipped: true };
   }
 
-  const headers: Record<string, string> = {
+  const requestHeaders: Record<string, string> = {
     Authorization: `Bearer ${env.RESEND_API_KEY}`,
     "Content-Type": "application/json",
   };
   if (input.idempotencyKey) {
-    headers["Idempotency-Key"] = input.idempotencyKey;
+    requestHeaders["Idempotency-Key"] = input.idempotencyKey;
+  }
+
+  const payloadBody: Record<string, unknown> = {
+    from: env.EMAIL_FROM,
+    to: [input.to],
+    subject: input.subject,
+    html: input.html,
+    text: input.text,
+  };
+  if (input.headers && Object.keys(input.headers).length > 0) {
+    payloadBody.headers = input.headers;
   }
 
   const response = await fetcher(env.RESEND_API_URL, {
     method: "POST",
-    headers,
-    body: JSON.stringify({
-      from: env.EMAIL_FROM,
-      to: [input.to],
-      subject: input.subject,
-      html: input.html,
-      text: input.text,
-    }),
+    headers: requestHeaders,
+    body: JSON.stringify(payloadBody),
   });
 
   if (!response.ok) {

@@ -2,9 +2,13 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertCircle,
+  BarChart3,
   CheckCircle2,
+  CreditCard,
   ExternalLink,
   Layers,
+  Lock,
   LogOut,
   Monitor,
   Palette,
@@ -21,9 +25,16 @@ import { Button, Card, Input, PillBadge, TextArea } from "@/components/ui/primit
 import { authClient } from "@/lib/auth-client";
 import type { EmbedProviderSpec } from "@/lib/renderer/embeds";
 import type { SocialPlatformOption, ThemePreset } from "@/lib/renderer/presets";
-import type { ProfileSettings, SeoConfig, ThemeConfig } from "@/lib/schemas/bio";
+import type {
+  ProfileSettings,
+  SeoConfig,
+  ThemeConfig,
+  TrackingPixelsConfig,
+} from "@/lib/schemas/bio";
 import { useTRPC } from "@/trpc/client";
+import { AnalyticsPanel } from "./analytics-panel";
 import { AppearancePanel } from "./appearance-panel";
+import { BillingPanel } from "./billing-panel";
 import {
   BlockEditorPanel,
   type CreateBlockPayload,
@@ -39,8 +50,10 @@ interface WorkspaceStudioProps {
     email: string;
     emailVerified: boolean;
     role: "USER" | "ADMIN";
+    timezone: string;
     twoFactorEnabled: boolean;
   };
+  initialTab?: StudioTab;
   appName: string;
   publicBaseUrl: string;
   liteMaxLinks: number;
@@ -53,6 +66,7 @@ interface WorkspaceStudioProps {
 
 export function WorkspaceStudio({
   user,
+  initialTab = "content",
   appName,
   publicBaseUrl,
   liteMaxLinks,
@@ -73,7 +87,7 @@ export function WorkspaceStudio({
   const myGrantQuery = useQuery(trpc.coupon.myGrant.queryOptions());
 
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<StudioTab>("content");
+  const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
   const [showCreateProfile, setShowCreateProfile] = useState(false);
   const [previewViewport, setPreviewViewport] = useState<"mobile" | "desktop">("mobile");
   const [previewModeOverride, setPreviewModeOverride] = useState<"FULL" | "LITE" | null>(
@@ -107,6 +121,8 @@ export function WorkspaceStudio({
   const [editDisplayNameDraft, setEditDisplayNameDraft] = useState<string | null>(null);
   const [editBioDraft, setEditBioDraft] = useState<string | null>(null);
   const [seoDraft, setSeoDraft] = useState<SeoConfig | null>(null);
+  const [trackingPixelsDraft, setTrackingPixelsDraft] =
+    useState<TrackingPixelsConfig | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<ProfileSettings | null>(null);
   const [liteLinkIdsDraft, setLiteLinkIdsDraft] = useState<string[] | null>(null);
   const [settingsMessage, setSettingsMessage] = useState<string | null>(null);
@@ -130,6 +146,7 @@ export function WorkspaceStudio({
     setEditDisplayNameDraft(null);
     setEditBioDraft(null);
     setSeoDraft(null);
+    setTrackingPixelsDraft(null);
     setSettingsDraft(null);
     setLiteLinkIdsDraft(null);
     setSettingsMessage(null);
@@ -343,13 +360,25 @@ export function WorkspaceStudio({
     event.preventDefault();
     if (!activeProfile) return;
     setSettingsMessage(null);
+    const liteModeActive = workspaceQuery.data?.accessMode === "LITE";
     try {
+      if (liteModeActive) {
+        await updateProfileMutation.mutateAsync({
+          profileId: activeProfile.id,
+          liteLinkIds: liteLinkIdsDraft ?? activeProfile.liteLinkIds,
+        });
+        setLiteLinkIdsDraft(null);
+        setSettingsMessage("Featured Lite links saved.");
+        return;
+      }
+
       await updateProfileMutation.mutateAsync({
         profileId: activeProfile.id,
         slug: (editSlugDraft ?? activeProfile.slug).trim(),
         displayName: (editDisplayNameDraft ?? activeProfile.displayName).trim(),
         bio: (editBioDraft ?? activeProfile.bio).trim(),
         seo: seoDraft ?? activeProfile.seo,
+        trackingPixels: trackingPixelsDraft ?? activeProfile.trackingPixels,
         settings: settingsDraft ?? activeProfile.settings,
         liteLinkIds: liteLinkIdsDraft ?? activeProfile.liteLinkIds,
       });
@@ -357,6 +386,7 @@ export function WorkspaceStudio({
       setEditDisplayNameDraft(null);
       setEditBioDraft(null);
       setSeoDraft(null);
+      setTrackingPixelsDraft(null);
       setSettingsDraft(null);
       setLiteLinkIdsDraft(null);
       setSettingsMessage("Settings saved.");
@@ -462,16 +492,22 @@ export function WorkspaceStudio({
   }
 
   const workspaceData = workspaceQuery.data;
+  const isLiteMode = workspaceData?.accessMode === "LITE";
+  const entitlementBanner = workspaceData?.banner ?? null;
+  const effectiveUserTimezone = workspaceData?.userTimezone ?? user.timezone;
   const uploadConfig = uploadConfigQuery.data;
   const profilesList = profilesQuery.data ?? [];
   const canCreateMoreProfiles =
-    !workspaceData || workspaceData.profileCount < workspaceData.workspace.profileLimit;
+    !isLiteMode &&
+    (!workspaceData || workspaceData.profileCount < workspaceData.workspace.profileLimit);
 
   const effectiveTheme = themeDraft ?? activeProfile?.theme ?? null;
   const effectiveSlug = editSlugDraft ?? activeProfile?.slug ?? "";
   const effectiveDisplayName = editDisplayNameDraft ?? activeProfile?.displayName ?? "";
   const effectiveBio = editBioDraft ?? activeProfile?.bio ?? "";
   const effectiveSeo = seoDraft ?? activeProfile?.seo ?? {};
+  const effectiveTrackingPixels =
+    trackingPixelsDraft ?? activeProfile?.trackingPixels ?? {};
   const effectiveSettings = settingsDraft ??
     activeProfile?.settings ?? { showShareButton: true, showReportLink: true };
   const effectiveLiteLinkIds = liteLinkIdsDraft ?? activeProfile?.liteLinkIds ?? [];
@@ -540,6 +576,35 @@ export function WorkspaceStudio({
       </header>
 
       <main className="mx-auto max-w-7xl px-6 py-7">
+        {entitlementBanner ? (
+          <Card
+            className={`mb-6 flex flex-wrap items-center justify-between gap-4 p-4 ${
+              entitlementBanner.tone === "urgent"
+                ? "border-[var(--color-danger)]/40 bg-[var(--color-danger-tint)]/50"
+                : entitlementBanner.tone === "warning"
+                  ? "border-[var(--color-brand)]/40 bg-[var(--color-brand-tint)]"
+                  : "border-[var(--color-border-strong)] bg-[var(--color-canvas)]"
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-brand)]" />
+              <div>
+                <p className="text-sm font-bold">{entitlementBanner.title}</p>
+                <p className="text-xs text-[var(--color-ink-secondary)]">
+                  {entitlementBanner.message}
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setActiveTab(entitlementBanner.ctaTab)}
+            >
+              {entitlementBanner.ctaLabel}
+            </Button>
+          </Card>
+        ) : null}
+
         {showSecurity ? (
           <Card className="mb-6 p-6">
             <div className="flex flex-wrap items-start justify-between gap-4">
@@ -600,7 +665,7 @@ export function WorkspaceStudio({
           </Card>
         ) : null}
 
-        {/* Profile Switcher & New Profile Strip */}
+        {/* Profile Switcher & Tab Strip */}
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             {profilesList.map((profile) => {
@@ -636,34 +701,46 @@ export function WorkspaceStudio({
             ) : null}
           </div>
 
-          {activeProfile ? (
-            <div className="inline-flex rounded-full border border-[var(--color-border)] bg-[var(--color-canvas)] p-1 shadow-2xs">
-              {(
-                [
-                  { id: "content", label: "Content", icon: Layers },
-                  { id: "appearance", label: "Appearance", icon: Palette },
-                  { id: "settings", label: "Settings", icon: Settings },
-                ] as const
-              ).map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setActiveTab(id)}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold transition-all cursor-pointer ${
-                    activeTab === id
-                      ? "bg-[var(--color-ink)] text-white shadow-xs"
-                      : "text-[var(--color-ink-secondary)] hover:text-[var(--color-ink)]"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {label}
-                </button>
-              ))}
-            </div>
-          ) : null}
+          <div className="inline-flex flex-wrap rounded-full border border-[var(--color-border)] bg-[var(--color-canvas)] p-1 shadow-2xs">
+            {(
+              [
+                ...(activeProfile
+                  ? ([
+                      { id: "content", label: "Content", icon: Layers },
+                      { id: "appearance", label: "Appearance", icon: Palette },
+                      { id: "analytics", label: "Analytics", icon: BarChart3 },
+                      { id: "settings", label: "Settings", icon: Settings },
+                    ] as const)
+                  : []),
+                { id: "billing", label: "Billing", icon: CreditCard },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold transition-all cursor-pointer ${
+                  activeTab === id
+                    ? "bg-[var(--color-ink)] text-white shadow-xs"
+                    : "text-[var(--color-ink-secondary)] hover:text-[var(--color-ink)]"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        {(profilesList.length === 0 || showCreateProfile) && canCreateMoreProfiles ? (
+        {profilesQuery.isLoading && !activeProfile && activeTab !== "billing" ? (
+          <Card className="mb-8 p-8 text-center text-sm text-[var(--color-ink-secondary)]">
+            Loading your workspace...
+          </Card>
+        ) : null}
+
+        {((!profilesQuery.isLoading && profilesList.length === 0) || showCreateProfile) &&
+        canCreateMoreProfiles &&
+        activeTab !== "billing" ? (
           <Card className="mb-8 max-w-2xl p-6">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -811,51 +888,125 @@ export function WorkspaceStudio({
           </Card>
         ) : null}
 
+        {!activeProfile && activeTab === "billing" ? (
+          <div className="max-w-3xl">
+            <BillingPanel
+              userTimezone={effectiveUserTimezone}
+              userRole={user.role}
+            />
+          </div>
+        ) : null}
+
         {activeProfile && effectiveTheme ? (
           <div className="grid items-start gap-8 lg:grid-cols-12">
             {/* Left Editor Pane */}
             <div className="lg:col-span-7">
               {activeTab === "content" ? (
-                <BlockEditorPanel
-                  slug={activeProfile.slug}
-                  blocks={effectiveBlocks}
-                  activeTheme={effectiveTheme}
-                  socialPlatforms={socialPlatforms}
-                  embedProviders={embedProviders}
-                  uploadConfig={uploadConfig}
-                  isCreating={createBlockMutation.isPending}
-                  isUpdating={updateBlockMutation.isPending}
-                  isDeleting={deleteBlockMutation.isPending}
-                  blockError={blockError}
-                  onCreateBlock={handleCreateBlock}
-                  onUpdateBlock={handleUpdateBlock}
-                  onReorderBlocks={handleReorderBlocks}
-                  onDeleteBlock={(blockId) => deleteBlockMutation.mutate({ blockId })}
-                  onUploadThumbnail={uploadImageAsset}
-                />
+                isLiteMode ? (
+                  <Card className="space-y-4 p-7 text-center">
+                    <div className="mx-auto inline-flex h-11 w-11 items-center justify-center rounded-full bg-[var(--color-brand-tint)] text-[var(--color-brand)]">
+                      <Lock className="h-5 w-5" />
+                    </div>
+                    <h2 className="text-lg font-bold tracking-[-0.02em]">
+                      Block editing is paused in Lite mode
+                    </h2>
+                    <p className="mx-auto max-w-md text-sm text-[var(--color-ink-secondary)]">
+                      All {effectiveBlocks.length} of your saved blocks are safely preserved. You
+                      can still choose which {liteMaxLinks} links appear on your Lite page in
+                      Settings, or reactivate to edit everything.
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setActiveTab("settings")}
+                      >
+                        Choose {liteMaxLinks} Lite links
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => setActiveTab("billing")}
+                      >
+                        Reactivate full page
+                      </Button>
+                    </div>
+                  </Card>
+                ) : (
+                  <BlockEditorPanel
+                    slug={activeProfile.slug}
+                    blocks={effectiveBlocks}
+                    activeTheme={effectiveTheme}
+                    socialPlatforms={socialPlatforms}
+                    embedProviders={embedProviders}
+                    uploadConfig={uploadConfig}
+                    isCreating={createBlockMutation.isPending}
+                    isUpdating={updateBlockMutation.isPending}
+                    isDeleting={deleteBlockMutation.isPending}
+                    blockError={blockError}
+                    onCreateBlock={handleCreateBlock}
+                    onUpdateBlock={handleUpdateBlock}
+                    onReorderBlocks={handleReorderBlocks}
+                    onDeleteBlock={(blockId) => deleteBlockMutation.mutate({ blockId })}
+                    onUploadThumbnail={uploadImageAsset}
+                  />
+                )
               ) : null}
 
               {activeTab === "appearance" ? (
-                <AppearancePanel
-                  theme={effectiveTheme}
-                  presets={themePresets}
-                  isDirty={themeDraft !== null}
-                  isSaving={updateProfileMutation.isPending}
-                  message={themeMessage}
-                  uploadConfig={uploadConfig}
-                  onChange={(next) => {
-                    setThemeMessage(null);
-                    setThemeDraft(next);
-                  }}
-                  onSave={() => void handleSaveTheme()}
-                  onReset={() => {
-                    setThemeDraft(null);
-                    setThemeMessage(null);
-                  }}
-                  onUploadImage={async (file) => {
-                    const uploaded = await uploadImageAsset(file);
-                    return uploaded.publicUrl;
-                  }}
+                isLiteMode ? (
+                  <Card className="space-y-4 p-7 text-center">
+                    <div className="mx-auto inline-flex h-11 w-11 items-center justify-center rounded-full bg-[var(--color-brand-tint)] text-[var(--color-brand)]">
+                      <Lock className="h-5 w-5" />
+                    </div>
+                    <h2 className="text-lg font-bold tracking-[-0.02em]">
+                      Custom theme is safely saved
+                    </h2>
+                    <p className="mx-auto max-w-md text-sm text-[var(--color-ink-secondary)]">
+                      Your public page currently uses the neutral Lite theme. Reactivate your plan
+                      to restore your custom palette, fonts, and button styles instantly.
+                    </p>
+                    <div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => setActiveTab("billing")}
+                      >
+                        Reactivate full page
+                      </Button>
+                    </div>
+                  </Card>
+                ) : (
+                  <AppearancePanel
+                    theme={effectiveTheme}
+                    presets={themePresets}
+                    isDirty={themeDraft !== null}
+                    isSaving={updateProfileMutation.isPending}
+                    message={themeMessage}
+                    uploadConfig={uploadConfig}
+                    onChange={(next) => {
+                      setThemeMessage(null);
+                      setThemeDraft(next);
+                    }}
+                    onSave={() => void handleSaveTheme()}
+                    onReset={() => {
+                      setThemeDraft(null);
+                      setThemeMessage(null);
+                    }}
+                    onUploadImage={async (file) => {
+                      const uploaded = await uploadImageAsset(file);
+                      return uploaded.publicUrl;
+                    }}
+                  />
+                )
+              ) : null}
+
+              {activeTab === "analytics" ? (
+                <AnalyticsPanel
+                  profileId={activeProfile.id}
+                  slug={activeProfile.slug}
+                  onOpenBilling={() => setActiveTab("billing")}
                 />
               ) : null}
 
@@ -868,6 +1019,7 @@ export function WorkspaceStudio({
                   appName={appName}
                   liteMaxLinks={liteMaxLinks}
                   couponPrefix={couponPrefix}
+                  isLiteMode={isLiteMode}
                   canDuplicate={canCreateMoreProfiles}
                   existingPromoGrant={myGrantQuery.data ?? null}
                   uploadConfig={uploadConfig}
@@ -876,6 +1028,8 @@ export function WorkspaceStudio({
                   bioValue={effectiveBio}
                   seoTitleValue={effectiveSeo.title ?? ""}
                   seoDescriptionValue={effectiveSeo.description ?? ""}
+                  metaPixelIdValue={effectiveTrackingPixels.metaPixelId ?? ""}
+                  gaMeasurementIdValue={effectiveTrackingPixels.gaMeasurementId ?? ""}
                   showShareButtonValue={effectiveSettings.showShareButton}
                   showReportLinkValue={effectiveSettings.showReportLink}
                   liteLinkIdsValue={effectiveLiteLinkIds}
@@ -889,6 +1043,9 @@ export function WorkspaceStudio({
                   onDisplayNameChange={setEditDisplayNameDraft}
                   onBioChange={setEditBioDraft}
                   onSeoChange={(patch) => setSeoDraft({ ...effectiveSeo, ...patch })}
+                  onTrackingPixelsChange={(patch) =>
+                    setTrackingPixelsDraft({ ...effectiveTrackingPixels, ...patch })
+                  }
                   onSettingsChange={(patch) =>
                     setSettingsDraft({ ...effectiveSettings, ...patch })
                   }
@@ -916,6 +1073,13 @@ export function WorkspaceStudio({
                   onDeleteProfile={() =>
                     deleteProfileMutation.mutate({ profileId: activeProfile.id })
                   }
+                />
+              ) : null}
+
+              {activeTab === "billing" ? (
+                <BillingPanel
+                  userTimezone={effectiveUserTimezone}
+                  userRole={user.role}
                 />
               ) : null}
             </div>

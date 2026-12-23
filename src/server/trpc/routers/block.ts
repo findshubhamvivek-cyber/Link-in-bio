@@ -17,6 +17,7 @@ import {
 import { isFeatureEnabled } from "@/lib/trust/feature-flags";
 import { isUnsafeVerdict, scanOutboundUrl } from "@/lib/trust/web-risk";
 import { createTRPCRouter, protectedProcedure } from "../init";
+import { assertWorkspaceFullAccess } from "./workspace";
 
 const blockTypeInputSchema = z.enum([
   "LINK",
@@ -126,6 +127,11 @@ export const blockRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to add blocks."
+      );
+
       const [profile] = await ctx.db
         .select({ id: profiles.id, slug: profiles.slug })
         .from(profiles)
@@ -282,6 +288,11 @@ export const blockRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to edit blocks."
+      );
+
       const [row] = await ctx.db
         .select({
           block: blocks,
@@ -417,6 +428,11 @@ export const blockRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to reorder blocks."
+      );
+
       const [profile] = await ctx.db
         .select({ id: profiles.id, slug: profiles.slug })
         .from(profiles)
@@ -454,6 +470,11 @@ export const blockRouter = createTRPCRouter({
   delete: protectedProcedure
     .input(z.object({ blockId: z.string().uuid() }))
     .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to delete blocks."
+      );
+
       const [existing] = await ctx.db
         .select({
           id: blocks.id,

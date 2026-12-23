@@ -6,6 +6,13 @@ export const QUEUE_NAMES = {
   LINK_SCAN: "link-scan",
   CACHE_PURGE: "cache-purge",
   PROSPECT_CLEANUP: "prospect-cleanup",
+  ANALYTICS_FLUSH: "analytics-flush",
+  ANALYTICS_PARTITIONS: "analytics-partitions",
+  ENTITLEMENT_LIFECYCLE: "entitlement-lifecycle",
+  REMINDER_SWEEPER: "reminder-sweeper",
+  BILLING_RECONCILE: "billing-reconcile",
+  ACCOUNT_HARD_DELETE: "account-hard-delete",
+  SAFE_BROWSING_CHECK: "safe-browsing-check",
 } as const;
 
 export interface ImageProcessingJobData {
@@ -17,13 +24,12 @@ export interface LinkScanJobData {
   url: string;
 }
 
-export interface CachePurgeJobData {
+export interface ScheduledTriggerJobData {
   trigger: "scheduled" | "manual";
 }
 
-export interface ProspectCleanupJobData {
-  trigger: "scheduled" | "manual";
-}
+export type CachePurgeJobData = ScheduledTriggerJobData;
+export type ProspectCleanupJobData = ScheduledTriggerJobData;
 
 export function getBullConnectionConfig() {
   const env = getEnv();
@@ -43,83 +49,111 @@ function getDefaultQueueJobOptions() {
   };
 }
 
-let imageQueue: Queue<ImageProcessingJobData> | null = null;
-let linkScanQueue: Queue<LinkScanJobData> | null = null;
-let cachePurgeQueue: Queue<CachePurgeJobData> | null = null;
-let prospectCleanupQueue: Queue<ProspectCleanupJobData> | null = null;
+function getScheduledQueueJobOptions(attempts = 1) {
+  return {
+    attempts,
+    removeOnComplete: 100,
+    removeOnFail: 200,
+  };
+}
+
+const queues = new Map<string, Queue>();
+
+function getOrCreateQueue<T>(
+  name: string,
+  jobOptions: ReturnType<typeof getDefaultQueueJobOptions> | ReturnType<typeof getScheduledQueueJobOptions>
+): Queue<T> {
+  const existing = queues.get(name);
+  if (existing) {
+    return existing as Queue<T>;
+  }
+  const created = new Queue<T>(name, {
+    connection: getBullConnectionConfig(),
+    defaultJobOptions: jobOptions,
+  });
+  queues.set(name, created);
+  return created;
+}
 
 export function getImageProcessingQueue(): Queue<ImageProcessingJobData> {
-  if (!imageQueue) {
-    imageQueue = new Queue<ImageProcessingJobData>(QUEUE_NAMES.IMAGE_PROCESSING, {
-      connection: getBullConnectionConfig(),
-      defaultJobOptions: getDefaultQueueJobOptions(),
-    });
-  }
-  return imageQueue;
+  return getOrCreateQueue<ImageProcessingJobData>(
+    QUEUE_NAMES.IMAGE_PROCESSING,
+    getDefaultQueueJobOptions()
+  );
 }
 
 export function getLinkScanQueue(): Queue<LinkScanJobData> {
-  if (!linkScanQueue) {
-    linkScanQueue = new Queue<LinkScanJobData>(QUEUE_NAMES.LINK_SCAN, {
-      connection: getBullConnectionConfig(),
-      defaultJobOptions: getDefaultQueueJobOptions(),
-    });
-  }
-  return linkScanQueue;
+  return getOrCreateQueue<LinkScanJobData>(
+    QUEUE_NAMES.LINK_SCAN,
+    getDefaultQueueJobOptions()
+  );
 }
 
 export function getCachePurgeQueue(): Queue<CachePurgeJobData> {
-  if (!cachePurgeQueue) {
-    cachePurgeQueue = new Queue<CachePurgeJobData>(QUEUE_NAMES.CACHE_PURGE, {
-      connection: getBullConnectionConfig(),
-      defaultJobOptions: {
-        attempts: 1,
-        removeOnComplete: 100,
-        removeOnFail: 200,
-      },
-    });
-  }
-  return cachePurgeQueue;
+  return getOrCreateQueue<CachePurgeJobData>(
+    QUEUE_NAMES.CACHE_PURGE,
+    getScheduledQueueJobOptions(1)
+  );
 }
 
 export function getProspectCleanupQueue(): Queue<ProspectCleanupJobData> {
-  if (!prospectCleanupQueue) {
-    prospectCleanupQueue = new Queue<ProspectCleanupJobData>(
-      QUEUE_NAMES.PROSPECT_CLEANUP,
-      {
-        connection: getBullConnectionConfig(),
-        defaultJobOptions: {
-          attempts: 2,
-          removeOnComplete: 100,
-          removeOnFail: 200,
-        },
-      }
-    );
-  }
-  return prospectCleanupQueue;
+  return getOrCreateQueue<ProspectCleanupJobData>(
+    QUEUE_NAMES.PROSPECT_CLEANUP,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getAnalyticsFlushQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.ANALYTICS_FLUSH,
+    getScheduledQueueJobOptions(1)
+  );
+}
+
+export function getAnalyticsPartitionsQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.ANALYTICS_PARTITIONS,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getEntitlementLifecycleQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.ENTITLEMENT_LIFECYCLE,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getReminderSweeperQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.REMINDER_SWEEPER,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getBillingReconcileQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.BILLING_RECONCILE,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getAccountHardDeleteQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.ACCOUNT_HARD_DELETE,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getSafeBrowsingCheckQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.SAFE_BROWSING_CHECK,
+    getScheduledQueueJobOptions(2)
+  );
 }
 
 export async function closeQueues(): Promise<void> {
-  const closers: Array<Promise<void>> = [];
-  if (imageQueue) {
-    const q = imageQueue;
-    imageQueue = null;
-    closers.push(q.close());
-  }
-  if (linkScanQueue) {
-    const q = linkScanQueue;
-    linkScanQueue = null;
-    closers.push(q.close());
-  }
-  if (cachePurgeQueue) {
-    const q = cachePurgeQueue;
-    cachePurgeQueue = null;
-    closers.push(q.close());
-  }
-  if (prospectCleanupQueue) {
-    const q = prospectCleanupQueue;
-    prospectCleanupQueue = null;
-    closers.push(q.close());
-  }
-  await Promise.all(closers);
+  const active = Array.from(queues.values());
+  queues.clear();
+  await Promise.all(active.map((q) => q.close()));
 }

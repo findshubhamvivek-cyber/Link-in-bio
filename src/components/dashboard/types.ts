@@ -5,9 +5,10 @@ import type {
   ProfileSettings,
   SeoConfig,
   ThemeConfig,
+  TrackingPixelsConfig,
 } from "@/lib/schemas/bio";
 
-export type StudioTab = "content" | "appearance" | "settings";
+export type StudioTab = "content" | "appearance" | "analytics" | "settings" | "billing";
 
 export interface StudioBlock {
   id: string;
@@ -35,6 +36,7 @@ export interface StudioProfile {
   theme: ThemeConfig;
   seo: SeoConfig;
   settings: ProfileSettings;
+  trackingPixels: TrackingPixelsConfig;
   liteLinkIds: string[];
   blocks: StudioBlock[];
 }

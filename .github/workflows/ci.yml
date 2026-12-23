@@ -64,6 +64,12 @@ jobs:
       TURNSTILE_SCRIPT_URL: https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit
       WEB_RISK_API_URL: https://webrisk.googleapis.com/v1/uris:search
       CF_API_BASE_URL: https://api.cloudflare.com/client/v4
+      DODO_API_BASE_URL: https://test.dodopayments.com
+      LEGAL_ENTITY_NAME: Linklease
+      LEGAL_SUPPORT_EMAIL: support@linklease.co
+      LEGAL_GRIEVANCE_OFFICER_NAME: Grievance Officer
+      LEGAL_GRIEVANCE_OFFICER_EMAIL: grievance@linklease.co
+      LEGAL_JURISDICTION: India
 
     steps:
       - uses: actions/checkout@v4

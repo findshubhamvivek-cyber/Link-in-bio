@@ -4,22 +4,35 @@ import { getDb, type Database } from "@/db";
 import { blocks, profiles, slugRedirects, uploads, workspaces } from "@/db/schema";
 import { getAllowedFrameOrigins } from "@/lib/renderer/embeds";
 import { renderPublicBioHtml, renderUnavailableHtml } from "@/lib/renderer/html";
+import { getPixelCspOrigins } from "@/lib/renderer/pixels";
 import { buildProfileViewModel } from "@/lib/renderer/view-model";
 import { migrateBlockData, migrateTheme } from "@/lib/schemas/bio";
 import { isWorkspaceFullAccess } from "@/server/trpc/routers/workspace";
 
-function buildPublicCsp(allowMediaFrames: boolean): string {
-  const frameSrc = allowMediaFrames
+function buildPublicCsp(options: {
+  allowMediaFrames: boolean;
+  pixelScriptOrigins?: string[];
+  pixelConnectOrigins?: string[];
+}): string {
+  const frameSrc = options.allowMediaFrames
     ? `frame-src ${getAllowedFrameOrigins().join(" ")}`
     : "frame-src 'none'";
+  const scriptSrc =
+    options.pixelScriptOrigins && options.pixelScriptOrigins.length > 0
+      ? `script-src 'unsafe-inline' ${options.pixelScriptOrigins.join(" ")}`
+      : "script-src 'unsafe-inline'";
+  const connectSrc =
+    options.pixelConnectOrigins && options.pixelConnectOrigins.length > 0
+      ? `connect-src 'self' ${options.pixelConnectOrigins.join(" ")}`
+      : "connect-src 'self'";
 
   return [
     "default-src 'none'",
     "style-src 'unsafe-inline'",
-    "script-src 'unsafe-inline'",
+    scriptSrc,
     "img-src https: http: data:",
     "font-src https: data:",
-    "connect-src 'self'",
+    connectSrc,
     frameSrc,
     "base-uri 'none'",
     "frame-ancestors 'none'",
@@ -115,7 +128,7 @@ export async function renderBioResponseForSlug(
         "Cache-Control": cacheControl,
         "Cache-Tag": cacheTags,
         "X-Robots-Tag": "noindex, nofollow",
-        "Content-Security-Policy": buildPublicCsp(false),
+        "Content-Security-Policy": buildPublicCsp({ allowMediaFrames: false }),
       },
     });
   }
@@ -204,13 +217,20 @@ export async function renderBioResponseForSlug(
     seoTitle: profile.seo.title,
     seoDescription: profile.seo.description,
     isNoindex: profile.isNoindex,
+    trackingPixels: profile.trackingPixels,
   });
+
+  const pixelOrigins = getPixelCspOrigins(profile.trackingPixels, mode);
 
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": cacheControl,
     "Cache-Tag": cacheTags,
-    "Content-Security-Policy": buildPublicCsp(vm.hasMediaEmbeds),
+    "Content-Security-Policy": buildPublicCsp({
+      allowMediaFrames: vm.hasMediaEmbeds,
+      pixelScriptOrigins: pixelOrigins.scriptOrigins,
+      pixelConnectOrigins: pixelOrigins.connectOrigins,
+    }),
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
   });

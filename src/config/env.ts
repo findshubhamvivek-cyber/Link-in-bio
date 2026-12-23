@@ -146,6 +146,53 @@ const serverEnvSchema = z.object({
   RATE_LIMIT_COUPON_WINDOW_SECONDS: z.coerce.number().int().positive().default(900),
   RATE_LIMIT_IMPORT_MAX: z.coerce.number().int().positive().default(15),
   RATE_LIMIT_IMPORT_WINDOW_SECONDS: z.coerce.number().int().positive().default(60),
+
+  // Phase 4: Dodo Payments Billing
+  DODO_API_BASE_URL: z.string().url(),
+  DODO_API_KEY: optionalNonEmpty,
+  DODO_WEBHOOK_SECRET: optionalNonEmpty,
+  DODO_PRODUCT_STARTER_MONTHLY_USD: optionalNonEmpty,
+  DODO_PRODUCT_STARTER_YEARLY_USD: optionalNonEmpty,
+  DODO_PRODUCT_PRO_MONTHLY_USD: optionalNonEmpty,
+  DODO_PRODUCT_PRO_YEARLY_USD: optionalNonEmpty,
+  DODO_PRODUCT_STARTER_MONTHLY_INR: optionalNonEmpty,
+  DODO_PRODUCT_STARTER_YEARLY_INR: optionalNonEmpty,
+  DODO_PRODUCT_PRO_MONTHLY_INR: optionalNonEmpty,
+  DODO_PRODUCT_PRO_YEARLY_INR: optionalNonEmpty,
+  DODO_MAX_TRIAL_DAYS: z.coerce.number().int().min(1).max(30).default(30),
+  DODO_GRACE_PERIOD_DAYS: z.coerce.number().int().min(1).max(14).default(3),
+  DODO_RENEWAL_BUFFER_DAYS: z.coerce.number().int().min(0).max(7).default(1),
+  PAY_EARLY_PROMO_WINDOW_DAYS: z.coerce.number().int().min(1).max(30).default(30),
+  PAY_EARLY_TRIAL_WINDOW_DAYS: z.coerce.number().int().min(1).max(14).default(7),
+
+  // Phase 4: Entitlement Lifecycle, Reminders & Reconciliation
+  ENTITLEMENT_LIFECYCLE_INTERVAL_SECONDS: z.coerce.number().int().min(60).max(86400).default(3600),
+  REMINDER_RETRY_INTERVAL_SECONDS: z.coerce.number().int().min(60).max(86400).default(900),
+  REMINDER_RETRY_AGE_MINUTES: z.coerce.number().int().min(1).max(120).default(15),
+  REMINDER_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
+  REMINDER_TARGET_LOCAL_HOUR: z.coerce.number().int().min(0).max(23).default(10),
+  REMINDER_BATCH_SIZE: z.coerce.number().int().min(10).max(2000).default(500),
+  BILLING_RECONCILE_INTERVAL_SECONDS: z.coerce.number().int().min(300).max(604800).default(86400),
+  RESEND_WEBHOOK_SECRET: optionalNonEmpty,
+
+  // Phase 4: Analytics Beacon & Partitioned Storage
+  ANALYTICS_REDIS_LIST_KEY: z.string().min(1).default("analytics:events"),
+  ANALYTICS_DEDUP_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(1800),
+  ANALYTICS_FLUSH_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(300).default(5),
+  ANALYTICS_FLUSH_BATCH_SIZE: z.coerce.number().int().min(10).max(5000).default(1000),
+  ANALYTICS_RAW_RETENTION_DAYS: z.coerce.number().int().min(7).max(365).default(90),
+  ANALYTICS_PARTITION_INTERVAL_SECONDS: z.coerce.number().int().min(300).max(604800).default(86400),
+
+  // Phase 4: Privacy, Compliance & Ops
+  ACCOUNT_DELETION_GRACE_DAYS: z.coerce.number().int().min(1).max(90).default(30),
+  ACCOUNT_HARD_DELETE_INTERVAL_SECONDS: z.coerce.number().int().min(300).max(604800).default(86400),
+  SAFE_BROWSING_CHECK_INTERVAL_SECONDS: z.coerce.number().int().min(3600).max(2592000).default(604800),
+  LEGAL_ENTITY_NAME: z.string().min(1),
+  LEGAL_SUPPORT_EMAIL: z.string().email(),
+  LEGAL_GRIEVANCE_OFFICER_NAME: z.string().min(1),
+  LEGAL_GRIEVANCE_OFFICER_EMAIL: z.string().email(),
+  LEGAL_JURISDICTION: z.string().min(1).default("India"),
+  SENTRY_DSN: optionalNonEmpty,
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

@@ -2,6 +2,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import type { StudioTab } from "@/components/dashboard/types";
 import { WorkspaceStudio } from "@/components/dashboard/workspace-studio";
 import { getEnv } from "@/config/env";
 import { getDb } from "@/db";
@@ -14,7 +15,19 @@ export const metadata: Metadata = {
   title: "Studio",
 };
 
-export default async function DashboardPage() {
+const VALID_TABS = new Set<StudioTab>([
+  "content",
+  "appearance",
+  "analytics",
+  "settings",
+  "billing",
+]);
+
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string }>;
+}) {
   const reqHeaders = await headers();
   const env = getEnv();
   const session = await getAuth().api.getSession({ headers: reqHeaders });
@@ -29,6 +42,7 @@ export default async function DashboardPage() {
       email: users.email,
       emailVerified: users.emailVerified,
       role: users.role,
+      timezone: users.timezone,
       twoFactorEnabled: users.twoFactorEnabled,
     })
     .from(users)
@@ -39,9 +53,15 @@ export default async function DashboardPage() {
     redirect("/login");
   }
 
+  const resolvedSearch = await searchParams;
+  const rawTab = resolvedSearch?.tab;
+  const initialTab: StudioTab =
+    rawTab && VALID_TABS.has(rawTab as StudioTab) ? (rawTab as StudioTab) : "content";
+
   return (
     <WorkspaceStudio
       user={dbUser}
+      initialTab={initialTab}
       appName={env.APP_NAME}
       publicBaseUrl={env.PUBLIC_URL}
       liteMaxLinks={env.LITE_MAX_LINKS}

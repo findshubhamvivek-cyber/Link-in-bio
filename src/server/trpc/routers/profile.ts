@@ -12,9 +12,11 @@ import {
   profileSettingsSchema,
   seoConfigSchema,
   themeSchemaV1,
+  trackingPixelsSchema,
 } from "@/lib/schemas/bio";
 import { checkSlugAvailability } from "@/lib/trust/slug";
 import { createTRPCRouter, protectedProcedure } from "../init";
+import { assertWorkspaceFullAccess, isWorkspaceFullAccess } from "./workspace";
 
 const MS_PER_DAY = 86_400_000;
 
@@ -133,6 +135,11 @@ export const profileRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to create new profiles."
+      );
+
       const [countRow] = await ctx.db
         .select({ total: count() })
         .from(profiles)
@@ -183,10 +190,41 @@ export const profileRouter = createTRPCRouter({
         theme: themeSchemaV1.optional(),
         seo: seoConfigSchema.optional(),
         settings: profileSettingsSchema.optional(),
+        trackingPixels: trackingPixelsSchema.optional(),
         liteLinkIds: z.array(z.string().uuid()).max(20).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
+      const env = getEnv();
+      const isFull = isWorkspaceFullAccess(ctx.workspace);
+
+      if (!isFull) {
+        const attemptingDisallowedEdit =
+          input.slug !== undefined ||
+          input.displayName !== undefined ||
+          input.bio !== undefined ||
+          input.avatarUploadId !== undefined ||
+          input.theme !== undefined ||
+          input.seo !== undefined ||
+          input.settings !== undefined ||
+          input.trackingPixels !== undefined;
+
+        if (attemptingDisallowedEdit || input.liteLinkIds === undefined) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message:
+              "Your workspace is in Lite mode. You can select up to 5 featured Lite links, or reactivate to edit your profile and theme.",
+          });
+        }
+      }
+
+      if (input.liteLinkIds && input.liteLinkIds.length > env.LITE_MAX_LINKS) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `You can choose at most ${env.LITE_MAX_LINKS} featured Lite links.`,
+        });
+      }
+
       const [existing] = await ctx.db
         .select()
         .from(profiles)
@@ -239,7 +277,6 @@ export const profileRouter = createTRPCRouter({
         }
       }
 
-      const env = getEnv();
       const now = new Date();
 
       const updated = await ctx.db.transaction(async (tx) => {
@@ -274,6 +311,7 @@ export const profileRouter = createTRPCRouter({
             theme: input.theme ?? existing.theme,
             seo: input.seo ?? existing.seo,
             settings: input.settings ?? existing.settings,
+            trackingPixels: input.trackingPixels ?? existing.trackingPixels,
             liteLinkIds: input.liteLinkIds ?? existing.liteLinkIds,
             updatedAt: now,
           })
@@ -310,6 +348,11 @@ export const profileRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to create profiles from templates."
+      );
+
       const [countRow] = await ctx.db
         .select({ total: count() })
         .from(profiles)
@@ -387,6 +430,11 @@ export const profileRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to duplicate profiles."
+      );
+
       const [countRow] = await ctx.db
         .select({ total: count() })
         .from(profiles)
@@ -504,6 +552,11 @@ export const profileRouter = createTRPCRouter({
   delete: protectedProcedure
     .input(z.object({ profileId: z.string().uuid() }))
     .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to delete profiles."
+      );
+
       const [deleted] = await ctx.db
         .delete(profiles)
         .where(

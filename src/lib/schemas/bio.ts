@@ -110,6 +110,21 @@ export const profileSettingsSchema = z.object({
 
 export type ProfileSettings = z.infer<typeof profileSettingsSchema>;
 
+export const trackingPixelsSchema = z
+  .object({
+    metaPixelId: z
+      .string()
+      .regex(/^\d{5,20}$/, "Meta Pixel ID must be 5–20 digits")
+      .optional(),
+    gaMeasurementId: z
+      .string()
+      .regex(/^G-[A-Z0-9]{6,16}$/, "GA4 Measurement ID must look like G-XXXXXXXXXX")
+      .optional(),
+  })
+  .strict();
+
+export type TrackingPixelsConfig = z.infer<typeof trackingPixelsSchema>;
+
 export const customStylesSchema = z
   .object({
     backgroundColor: hexColorSchema.optional(),

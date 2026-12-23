@@ -3,7 +3,7 @@
 import { Copy, ImagePlus, Save, Ticket, Trash2 } from "lucide-react";
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import { Button, Card, Input, PillBadge, TextArea } from "@/components/ui/primitives";
-import type { ProfileSettings, SeoConfig } from "@/lib/schemas/bio";
+import type { ProfileSettings, SeoConfig, TrackingPixelsConfig } from "@/lib/schemas/bio";
 import type { StudioProfile, StudioUploadConfig } from "./types";
 
 interface SettingsPanelProps {
@@ -11,6 +11,7 @@ interface SettingsPanelProps {
   appName: string;
   liteMaxLinks: number;
   couponPrefix: string;
+  isLiteMode: boolean;
   canDuplicate: boolean;
   existingPromoGrant: {
     plan: "STARTER" | "PRO";
@@ -24,6 +25,8 @@ interface SettingsPanelProps {
   bioValue: string;
   seoTitleValue: string;
   seoDescriptionValue: string;
+  metaPixelIdValue: string;
+  gaMeasurementIdValue: string;
   showShareButtonValue: boolean;
   showReportLinkValue: boolean;
   liteLinkIdsValue: string[];
@@ -37,6 +40,7 @@ interface SettingsPanelProps {
   onDisplayNameChange: (value: string) => void;
   onBioChange: (value: string) => void;
   onSeoChange: (next: Partial<SeoConfig>) => void;
+  onTrackingPixelsChange: (next: Partial<TrackingPixelsConfig>) => void;
   onSettingsChange: (next: Partial<ProfileSettings>) => void;
   onToggleLiteLink: (blockId: string) => void;
   onSaveProfile: (event: FormEvent<HTMLFormElement>) => void;
@@ -52,6 +56,7 @@ export function SettingsPanel({
   appName,
   liteMaxLinks,
   couponPrefix,
+  isLiteMode,
   canDuplicate,
   existingPromoGrant,
   uploadConfig,
@@ -60,6 +65,8 @@ export function SettingsPanel({
   bioValue,
   seoTitleValue,
   seoDescriptionValue,
+  metaPixelIdValue,
+  gaMeasurementIdValue,
   showShareButtonValue,
   showReportLinkValue,
   liteLinkIdsValue,
@@ -73,6 +80,7 @@ export function SettingsPanel({
   onDisplayNameChange,
   onBioChange,
   onSeoChange,
+  onTrackingPixelsChange,
   onSettingsChange,
   onToggleLiteLink,
   onSaveProfile,
@@ -117,7 +125,7 @@ export function SettingsPanel({
   return (
     <div className="space-y-6">
       <form onSubmit={onSaveProfile} className="space-y-6">
-        <Card className="space-y-5 p-6">
+        <Card className={`space-y-5 p-6 ${isLiteMode ? "opacity-65" : ""}`}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-lg font-bold tracking-[-0.02em]">Profile identity</h2>
@@ -133,21 +141,23 @@ export function SettingsPanel({
                   variant="ghost"
                   size="sm"
                   onClick={onRemoveAvatar}
-                  disabled={isSaving}
+                  disabled={isSaving || isLiteMode}
                 >
                   Remove photo
                 </Button>
               ) : null}
               <label
                 className={`inline-flex items-center gap-2 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-3.5 py-2 text-xs font-semibold transition-colors ${
-                  uploadConfig?.configured
+                  uploadConfig?.configured && !isLiteMode
                     ? "cursor-pointer hover:bg-[var(--color-surface)]"
                     : "cursor-not-allowed opacity-60"
                 }`}
                 title={
-                  uploadConfig?.configured
-                    ? "Upload avatar image"
-                    : "Configure Cloudflare R2 credentials in .env to enable direct image uploads"
+                  isLiteMode
+                    ? "Reactivate your plan to upload media"
+                    : uploadConfig?.configured
+                      ? "Upload avatar image"
+                      : "Configure Cloudflare R2 credentials in .env to enable direct image uploads"
                 }
               >
                 <ImagePlus className="h-3.5 w-3.5 text-[var(--color-brand)]" />
@@ -156,7 +166,7 @@ export function SettingsPanel({
                   type="file"
                   className="sr-only"
                   accept={uploadConfig?.allowedMimeTypes.join(",") ?? "image/*"}
-                  disabled={!uploadConfig?.configured || avatarUploading}
+                  disabled={!uploadConfig?.configured || avatarUploading || isLiteMode}
                   onChange={onAvatarChange}
                 />
               </label>
@@ -174,6 +184,7 @@ export function SettingsPanel({
               <Input
                 id="settings-slug"
                 value={slugValue}
+                disabled={isLiteMode}
                 onChange={(e) => onSlugChange(e.target.value)}
                 required
               />
@@ -188,6 +199,7 @@ export function SettingsPanel({
               <Input
                 id="settings-display-name"
                 value={displayNameValue}
+                disabled={isLiteMode}
                 onChange={(e) => onDisplayNameChange(e.target.value)}
                 required
               />
@@ -204,6 +216,7 @@ export function SettingsPanel({
             <TextArea
               id="settings-bio"
               rows={2}
+              disabled={isLiteMode}
               placeholder="A short introduction shown beneath your name"
               value={bioValue}
               onChange={(e) => onBioChange(e.target.value)}
@@ -211,7 +224,7 @@ export function SettingsPanel({
           </div>
         </Card>
 
-        <Card className="space-y-4 p-6">
+        <Card className={`space-y-4 p-6 ${isLiteMode ? "opacity-65" : ""}`}>
           <div>
             <h3 className="text-base font-bold tracking-[-0.02em]">SEO &amp; page controls</h3>
             <p className="text-xs text-[var(--color-ink-secondary)]">
@@ -229,6 +242,7 @@ export function SettingsPanel({
             <Input
               id="settings-seo-title"
               maxLength={120}
+              disabled={isLiteMode}
               placeholder={`${displayNameValue || profile.displayName} | ${appName}`}
               value={seoTitleValue}
               onChange={(e) =>
@@ -248,6 +262,7 @@ export function SettingsPanel({
               id="settings-seo-desc"
               rows={2}
               maxLength={240}
+              disabled={isLiteMode}
               placeholder="Brief description for search engines and social shares"
               value={seoDescriptionValue}
               onChange={(e) =>
@@ -263,6 +278,7 @@ export function SettingsPanel({
               <span>Show Share button on public page</span>
               <input
                 type="checkbox"
+                disabled={isLiteMode}
                 checked={showShareButtonValue}
                 onChange={(e) => onSettingsChange({ showShareButton: e.target.checked })}
                 className="h-4 w-4 accent-[var(--color-brand)]"
@@ -272,11 +288,65 @@ export function SettingsPanel({
               <span>Show Report abuse link in footer</span>
               <input
                 type="checkbox"
+                disabled={isLiteMode}
                 checked={showReportLinkValue}
                 onChange={(e) => onSettingsChange({ showReportLink: e.target.checked })}
                 className="h-4 w-4 accent-[var(--color-brand)]"
               />
             </label>
+          </div>
+        </Card>
+
+        <Card className={`space-y-4 p-6 ${isLiteMode ? "opacity-65" : ""}`}>
+          <div>
+            <h3 className="text-base font-bold tracking-[-0.02em]">
+              Tracking pixels (consent-gated)
+            </h3>
+            <p className="text-xs text-[var(--color-ink-secondary)]">
+              Optional Meta Pixel or Google Analytics 4 IDs. Visitors are shown an explicit opt-in
+              consent bar before any third-party script loads. Pixels are disabled in Lite mode.
+            </p>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label
+                htmlFor="settings-meta-pixel"
+                className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+              >
+                Meta Pixel ID (numeric)
+              </label>
+              <Input
+                id="settings-meta-pixel"
+                disabled={isLiteMode}
+                placeholder="123456789012345"
+                value={metaPixelIdValue}
+                onChange={(e) =>
+                  onTrackingPixelsChange({
+                    metaPixelId: e.target.value.trim() || undefined,
+                  })
+                }
+              />
+            </div>
+            <div className="space-y-1">
+              <label
+                htmlFor="settings-ga-id"
+                className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+              >
+                Google Analytics 4 ID
+              </label>
+              <Input
+                id="settings-ga-id"
+                disabled={isLiteMode}
+                placeholder="G-XXXXXXXXXX"
+                value={gaMeasurementIdValue}
+                onChange={(e) =>
+                  onTrackingPixelsChange({
+                    gaMeasurementId: e.target.value.trim().toUpperCase() || undefined,
+                  })
+                }
+              />
+            </div>
           </div>
         </Card>
 
@@ -288,6 +358,7 @@ export function SettingsPanel({
             <p className="text-xs text-[var(--color-ink-secondary)]">
               If your plan ever lapses, your page stays online in Lite mode with a &ldquo;Made
               with {appName}&rdquo; badge and up to {liteMaxLinks} chosen links.
+              {isLiteMode ? " You can update these 5 links even while in Lite mode." : ""}
             </p>
           </div>
 
@@ -326,7 +397,11 @@ export function SettingsPanel({
           <div className="flex items-center gap-3">
             <Button type="submit" size="sm" disabled={isSaving}>
               <Save className="h-4 w-4" />
-              {isSaving ? "Saving..." : "Save settings"}
+              {isSaving
+                ? "Saving..."
+                : isLiteMode
+                  ? "Save featured Lite links"
+                  : "Save settings"}
             </Button>
             {message ? (
               <span className="text-xs font-medium text-[var(--color-ink-secondary)]">
@@ -335,42 +410,44 @@ export function SettingsPanel({
             ) : null}
           </div>
 
-          {confirmDelete ? (
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setConfirmDelete(false)}
-              >
-                Cancel
-              </Button>
+          {!isLiteMode ? (
+            confirmDelete ? (
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="sm"
+                  disabled={isDeleting}
+                  onClick={onDeleteProfile}
+                >
+                  Confirm delete
+                </Button>
+              </div>
+            ) : (
               <Button
                 type="button"
                 variant="danger"
                 size="sm"
-                disabled={isDeleting}
-                onClick={onDeleteProfile}
+                onClick={() => setConfirmDelete(true)}
               >
-                Confirm delete
+                <Trash2 className="h-4 w-4" />
+                Delete profile
               </Button>
-            </div>
-          ) : (
-            <Button
-              type="button"
-              variant="danger"
-              size="sm"
-              onClick={() => setConfirmDelete(true)}
-            >
-              <Trash2 className="h-4 w-4" />
-              Delete profile
-            </Button>
-          )}
+            )
+          ) : null}
         </div>
       </form>
 
       {/* Duplicate Profile Card */}
-      {canDuplicate ? (
+      {canDuplicate && !isLiteMode ? (
         <Card className="p-6 space-y-3">
           <div>
             <h3 className="text-base font-bold tracking-[-0.02em]">Duplicate this page</h3>

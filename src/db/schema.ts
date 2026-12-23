@@ -19,10 +19,12 @@ import type {
   ProfileSettings,
   SeoConfig,
   ThemeConfig,
+  TrackingPixelsConfig,
 } from "@/lib/schemas/bio";
 
 export const userRoleEnum = pgEnum("user_role", ["USER", "ADMIN"]);
 export const planTierEnum = pgEnum("plan_tier", ["STARTER", "PRO"]);
+export const billingIntervalEnum = pgEnum("billing_interval", ["MONTHLY", "YEARLY"]);
 export const subscriptionStatusEnum = pgEnum("subscription_status", [
   "PROSPECT",
   "TRIALING",
@@ -67,6 +69,18 @@ export const couponStatusEnum = pgEnum("coupon_status", [
   "REVOKED",
 ]);
 export const promoGrantSourceEnum = pgEnum("promo_grant_source", ["CLAIM", "COUPON"]);
+export const notificationStatusEnum = pgEnum("notification_status", [
+  "PENDING",
+  "SENT",
+  "FAILED",
+  "SKIPPED",
+]);
+export const analyticsEventTypeEnum = pgEnum("analytics_event_type", [
+  "VIEW",
+  "CLICK",
+  "LITE_REFERRAL",
+]);
+export const analyticsPageModeEnum = pgEnum("analytics_page_mode", ["FULL", "LITE"]);
 
 export interface TemplateBlockSnapshot {
   type: "LINK" | "SOCIALS" | "TEXT" | "DIVIDER" | "MEDIA" | "FOLDER";
@@ -105,6 +119,7 @@ export const users = pgTable("users", {
   timezone: text("timezone").notNull().default("UTC"),
   twoFactorEnabled: boolean("two_factor_enabled").notNull().default(false),
   emailBouncedAt: timestamp("email_bounced_at", { withTimezone: true }),
+  marketingUnsubscribedAt: timestamp("marketing_unsubscribed_at", { withTimezone: true }),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -191,6 +206,8 @@ export const workspaces = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     plan: planTierEnum("plan").notNull().default("STARTER"),
+    billingInterval: billingIntervalEnum("billing_interval"),
+    billingCurrency: text("billing_currency"),
     subscriptionStatus: subscriptionStatusEnum("subscription_status")
       .notNull()
       .default("TRIALING"),
@@ -198,6 +215,8 @@ export const workspaces = pgTable(
     graceEndsAt: timestamp("grace_ends_at", { withTimezone: true }),
     dodoCustomerId: text("dodo_customer_id"),
     dodoSubscriptionId: text("dodo_subscription_id"),
+    disputeFlaggedAt: timestamp("dispute_flagged_at", { withTimezone: true }),
+    referredBySlug: citext("referred_by_slug"),
     profileLimit: integer("profile_limit").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -206,6 +225,7 @@ export const workspaces = pgTable(
     // Enforces 1 owned workspace per user in v1.0 to prevent promo stacking
     uniqueIndex("workspaces_owner_id_unique_idx").on(table.ownerId),
     index("workspaces_access_expires_at_idx").on(table.accessExpiresAt),
+    index("workspaces_dodo_sub_idx").on(table.dodoSubscriptionId),
   ]
 );
 
@@ -271,6 +291,10 @@ export const profiles = pgTable(
       .$type<ProfileSettings>()
       .notNull()
       .default({ showShareButton: true, showReportLink: true }),
+    trackingPixels: jsonb("tracking_pixels")
+      .$type<TrackingPixelsConfig>()
+      .notNull()
+      .default({}),
     liteLinkIds: uuid("lite_link_ids").array().notNull().default([]),
     isNoindex: boolean("is_noindex").notNull().default(true),
     isSuspended: boolean("is_suspended").notNull().default(false),
@@ -528,3 +552,68 @@ export const waitlistEntries = pgTable("waitlist_entries", {
   source: text("source").notNull().default("organic_signup"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// Phase 4: Billing webhooks, reminder outbox & hourly analytics rollups
+// Note: raw `analytics_events` uses native Postgres monthly range partitioning created in migration 0002.
+export const billingWebhookEvents = pgTable("billing_webhook_events", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  webhookId: text("webhook_id").notNull().unique(),
+  type: text("type").notNull(),
+  payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+  processedAt: timestamp("processed_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const subscriptionNotifications = pgTable(
+  "subscription_notifications",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    cycleEndDate: text("cycle_end_date").notNull(),
+    milestone: text("milestone").notNull(),
+    status: notificationStatusEnum("status").notNull().default("PENDING"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    providerMessageId: text("provider_message_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("sub_notif_workspace_cycle_milestone_uidx").on(
+      table.workspaceId,
+      table.cycleEndDate,
+      table.milestone
+    ),
+    index("sub_notif_status_updated_idx").on(table.status, table.updatedAt),
+  ]
+);
+
+export const analyticsHourlyRollups = pgTable(
+  "analytics_hourly_rollups",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    profileId: uuid("profile_id")
+      .notNull()
+      .references(() => profiles.id, { onDelete: "cascade" }),
+    bucketHour: timestamp("bucket_hour", { withTimezone: true }).notNull(),
+    eventType: analyticsEventTypeEnum("event_type").notNull(),
+    blockKey: text("block_key").notNull().default(""),
+    pageMode: analyticsPageModeEnum("page_mode").notNull().default("FULL"),
+    referrerHost: text("referrer_host").notNull().default("direct"),
+    count: integer("count").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("analytics_hourly_rollup_key_uidx").on(
+      table.profileId,
+      table.bucketHour,
+      table.eventType,
+      table.blockKey,
+      table.pageMode,
+      table.referrerHost
+    ),
+    index("analytics_hourly_profile_bucket_idx").on(table.profileId, table.bucketHour),
+  ]
+);

@@ -1,6 +1,10 @@
 import { DESIGN_TOKENS } from "@/config/design-tokens";
 import { getEmbedProviderSpec } from "@/lib/renderer/embeds";
 import {
+  getTrackingPixelProviders,
+  hasActiveTrackingPixels,
+} from "@/lib/renderer/pixels";
+import {
   buildProfileViewModel,
   SOCIAL_LABELS,
   type ProfileRenderModelInput,
@@ -16,6 +20,7 @@ import type {
   SocialsBlockData,
   TextBlockData,
   ThemeConfig,
+  TrackingPixelsConfig,
 } from "@/lib/schemas/bio";
 
 function escapeHtml(value: string): string {
@@ -213,12 +218,17 @@ body{background-color:var(--ll-bg);background-image:var(--ll-bg-image);backgroun
 .ll-lite-dot{width:8px;height:8px;border-radius:999px;background:var(--ll-accent)}
 .ll-report-link{font-size:12px;color:var(--ll-ink-muted);text-decoration:none}
 .ll-report-link:hover{text-decoration:underline}
+.ll-consent-bar{position:fixed;left:16px;right:16px;bottom:16px;z-index:40;max-width:520px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-radius:16px;background:var(--ll-surface);border:1px solid var(--ll-border-strong);box-shadow:0 12px 32px rgba(0,0,0,0.14);font-size:13px;color:var(--ll-ink)}
+.ll-consent-bar[hidden]{display:none}
+.ll-consent-actions{display:flex;gap:8px;flex-shrink:0}
+.ll-consent-btn{appearance:none;border-radius:999px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer;border:1px solid var(--ll-border-strong);background:var(--ll-surface);color:var(--ll-ink)}
+.ll-consent-btn-accept{background:var(--ll-accent);border-color:var(--ll-accent);color:var(--ll-badge-ink)}
 @media (max-width:480px){.ll-link-grid-3{grid-template-columns:repeat(2,minmax(0,1fr))}}
 `.trim();
 
-// Minimal vanilla JS (< 400 bytes) for share button clipboard copy — zero React hydration
+// Minimal vanilla JS (< 1.8 KB) for share button, /_e view/click beacons, and consent-gated pixels
 export const PUBLIC_BIO_INLINE_SCRIPT = `
-document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('[data-ll-share]');if(!b)return;var u=window.location.href;if(navigator.share){navigator.share({url:u,title:document.title}).catch(function(){});return;}if(navigator.clipboard){navigator.clipboard.writeText(u).then(function(){var t=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=t;},1600);}).catch(function(){});}});
+(function(){var s=document.querySelector('[data-ll-pid]');var pid=s&&s.getAttribute('data-ll-pid');var mode=(s&&s.getAttribute('data-ll-mode'))||'F';function beat(t,b){if(!pid)return;var p=JSON.stringify({p:pid,t:t,b:b||null,m:mode,r:document.referrer||''});if(navigator.sendBeacon){navigator.sendBeacon('/_e',new Blob([p],{type:'application/json'}));}else{fetch('/_e',{method:'POST',body:p,keepalive:true,credentials:'omit'}).catch(function(){});}}if(pid&&!s.hasAttribute('data-ll-no-beacon')){beat('v');}document.addEventListener('pointerdown',function(e){var a=e.target&&e.target.closest&&e.target.closest('[data-ll-block-id]');if(a&&pid&&!s.hasAttribute('data-ll-no-beacon')){beat('c',a.getAttribute('data-ll-block-id'));}});document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('[data-ll-share]');if(!b)return;var u=window.location.href;if(navigator.share){navigator.share({url:u,title:document.title}).catch(function(){});return;}if(navigator.clipboard){navigator.clipboard.writeText(u).then(function(){var t=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=t;},1600);}).catch(function(){});}});var bar=document.querySelector('[data-ll-consent-bar]');if(bar){var loaded=false;function loadPx(){if(loaded)return;loaded=true;var ms=bar.getAttribute('data-ll-meta-src');var mi=bar.getAttribute('data-ll-meta-id');if(ms&&mi){var f=window.fbq=window.fbq||function(){f.callMethod?f.callMethod.apply(f,arguments):f.queue.push(arguments);};f.queue=f.queue||[];f.loaded=true;f.version='2.0';var sc=document.createElement('script');sc.async=true;sc.src=ms;document.head.appendChild(sc);f('init',mi);f('track','PageView');}var gs=bar.getAttribute('data-ll-ga-src');var gi=bar.getAttribute('data-ll-ga-id');if(gs&&gi){window.dataLayer=window.dataLayer||[];function gt(){window.dataLayer.push(arguments);}window.gtag=gt;var gsc=document.createElement('script');gsc.async=true;gsc.src=gs;document.head.appendChild(gsc);gt('js',new Date());gt('config',gi);}}var saved=null;try{saved=localStorage.getItem('ll_px_consent');}catch(_){}if(saved==='granted'){loadPx();}else if(saved!=='denied'){bar.removeAttribute('hidden');}bar.addEventListener('click',function(e){var act=e.target&&e.target.getAttribute&&e.target.getAttribute('data-ll-consent');if(!act)return;try{localStorage.setItem('ll_px_consent',act==='accept'?'granted':'denied');}catch(_){}bar.setAttribute('hidden','');if(act==='accept'){loadPx();}});}})();
 `.trim();
 
 function renderLinkCardHtml(
@@ -234,6 +244,7 @@ function renderLinkCardHtml(
   const externalAttrs = openExternal
     ? ' target="_blank" rel="noopener noreferrer nofollow"'
     : "";
+  const blockAttr = ` data-ll-block-id="${escapeHtml(block.id)}"`;
   const styleAttr = buildCustomBlockInlineStyle(block.customStyles, isLite);
   const radiusClass = resolveBlockRadiusClass(block, defaultRadiusClass, isLite);
   const label = block.title || block.url;
@@ -249,24 +260,24 @@ function renderLinkCardHtml(
     const mediaHtml = block.thumbnailUrl
       ? `<img src="${escapeHtml(block.thumbnailUrl)}" alt="" loading="lazy" class="ll-link-grid-media" />`
       : `<div class="ll-link-grid-fallback" aria-hidden="true">${escapeHtml(label.slice(0, 1).toUpperCase())}</div>`;
-    return `<a href="${escapeHtml(block.url)}"${externalAttrs} class="ll-link-card ll-link-grid-card ${buttonVariantClass} ${radiusClass}"${styleAttr}>${mediaHtml}<span class="ll-link-grid-body"><span class="ll-link-title">${escapeHtml(label)}</span>${subtitleHtml}${badgeHtml}</span></a>`;
+    return `<a href="${escapeHtml(block.url)}"${externalAttrs}${blockAttr} class="ll-link-card ll-link-grid-card ${buttonVariantClass} ${radiusClass}"${styleAttr}>${mediaHtml}<span class="ll-link-grid-body"><span class="ll-link-title">${escapeHtml(label)}</span>${subtitleHtml}${badgeHtml}</span></a>`;
   }
 
   if (!isLite && block.layout === "thumbnail_highlight") {
     const coverHtml = block.thumbnailUrl
       ? `<img src="${escapeHtml(block.thumbnailUrl)}" alt="" loading="lazy" class="ll-link-highlight-img" />`
       : "";
-    return `<a href="${escapeHtml(block.url)}"${externalAttrs} class="ll-link-card ll-link-highlight ${buttonVariantClass} ${radiusClass}"${styleAttr}>${coverHtml}<span class="ll-link-highlight-body"><span class="ll-link-text"><span class="ll-link-title">${escapeHtml(label)}</span>${subtitleHtml}${badgeHtml}</span><span class="ll-link-arrow" aria-hidden="true">&rarr;</span></span></a>`;
+    return `<a href="${escapeHtml(block.url)}"${externalAttrs}${blockAttr} class="ll-link-card ll-link-highlight ${buttonVariantClass} ${radiusClass}"${styleAttr}>${coverHtml}<span class="ll-link-highlight-body"><span class="ll-link-text"><span class="ll-link-title">${escapeHtml(label)}</span>${subtitleHtml}${badgeHtml}</span><span class="ll-link-arrow" aria-hidden="true">&rarr;</span></span></a>`;
   }
 
   if (!isLite && block.layout === "thumbnail_basic") {
     const thumbHtml = block.thumbnailUrl
       ? `<img src="${escapeHtml(block.thumbnailUrl)}" alt="" width="48" height="48" loading="lazy" class="ll-link-thumb" />`
       : `<span class="ll-link-thumb-placeholder" aria-hidden="true">${escapeHtml(label.slice(0, 1).toUpperCase())}</span>`;
-    return `<a href="${escapeHtml(block.url)}"${externalAttrs} class="ll-link-card ${buttonVariantClass} ${radiusClass}"${styleAttr}>${thumbHtml}<span class="ll-link-text"><span class="ll-link-title">${escapeHtml(label)}</span>${subtitleHtml}${badgeHtml}</span><span class="ll-link-arrow" aria-hidden="true">&rarr;</span></a>`;
+    return `<a href="${escapeHtml(block.url)}"${externalAttrs}${blockAttr} class="ll-link-card ${buttonVariantClass} ${radiusClass}"${styleAttr}>${thumbHtml}<span class="ll-link-text"><span class="ll-link-title">${escapeHtml(label)}</span>${subtitleHtml}${badgeHtml}</span><span class="ll-link-arrow" aria-hidden="true">&rarr;</span></a>`;
   }
 
-  return `<a href="${escapeHtml(block.url)}"${externalAttrs} class="ll-link-card ${buttonVariantClass} ${radiusClass}"${styleAttr}><span class="ll-link-text"><span class="ll-link-title">${escapeHtml(label)}</span>${block.layout === "button_caption" || data.subtitle ? subtitleHtml : ""}${badgeHtml}</span><span class="ll-link-arrow" aria-hidden="true">&rarr;</span></a>`;
+  return `<a href="${escapeHtml(block.url)}"${externalAttrs}${blockAttr} class="ll-link-card ${buttonVariantClass} ${radiusClass}"${styleAttr}><span class="ll-link-text"><span class="ll-link-title">${escapeHtml(label)}</span>${block.layout === "button_caption" || data.subtitle ? subtitleHtml : ""}${badgeHtml}</span><span class="ll-link-arrow" aria-hidden="true">&rarr;</span></a>`;
 }
 
 function renderNodeHtml(
@@ -358,6 +369,8 @@ export function renderPublicBioHtml(
     seoTitle?: string;
     seoDescription?: string;
     isNoindex: boolean;
+    trackingPixels?: TrackingPixelsConfig;
+    disableBeacon?: boolean;
   }
 ): string {
   const { profile, appName, mode } = props;
@@ -397,18 +410,34 @@ export function renderPublicBioHtml(
   const headerClass =
     vm.headerLayout === "banner" ? "ll-bio-header ll-header-banner" : "ll-bio-header";
 
+  let consentBarMarkup = "";
+  if (!props.disableBeacon && hasActiveTrackingPixels(props.trackingPixels, mode)) {
+    const providers = getTrackingPixelProviders();
+    const metaAttrs = props.trackingPixels?.metaPixelId
+      ? ` data-ll-meta-id="${escapeHtml(props.trackingPixels.metaPixelId)}" data-ll-meta-src="${escapeHtml(providers.meta.scriptUrl)}"`
+      : "";
+    const gaAttrs = props.trackingPixels?.gaMeasurementId
+      ? ` data-ll-ga-id="${escapeHtml(props.trackingPixels.gaMeasurementId)}" data-ll-ga-src="${escapeHtml(`${providers.ga4.scriptUrlPrefix}${encodeURIComponent(props.trackingPixels.gaMeasurementId)}`)}"`
+      : "";
+    consentBarMarkup = `<aside class="ll-consent-bar" data-ll-consent-bar="true"${metaAttrs}${gaAttrs} hidden role="dialog" aria-label="Analytics consent"><span>This creator uses optional analytics pixels. Allow tracking cookies?</span><span class="ll-consent-actions"><button type="button" class="ll-consent-btn" data-ll-consent="decline">Decline</button><button type="button" class="ll-consent-btn ll-consent-btn-accept" data-ll-consent="accept">Accept</button></span></aside>`;
+  }
+
+  const shellBeaconAttrs = `data-ll-pid="${escapeHtml(profile.id)}" data-ll-mode="${vm.isLite ? "L" : "F"}"${props.disableBeacon ? ' data-ll-no-beacon="true"' : ""}`;
+  const hasConsentClass = consentBarMarkup ? " ll-has-consent" : "";
+
   return `<!doctype html>
 <html lang="en" style="${escapeHtml(cssVars)}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/icon.svg" type="image/svg+xml" />
 <title>${escapeHtml(title)}</title>
 <meta name="description" content="${escapeHtml(description)}" />
 ${props.isNoindex ? '<meta name="robots" content="noindex, nofollow" />' : ""}
-<style>${PUBLIC_BIO_CRITICAL_CSS}</style>
+<style>${PUBLIC_BIO_CRITICAL_CSS}${consentBarMarkup ? "\n.ll-has-consent{padding-bottom:124px}" : ""}</style>
 </head>
 <body>
-<div class="ll-bio-shell ${vm.isLite ? "ll-mode-lite" : "ll-mode-full"}">
+<div class="ll-bio-shell ${vm.isLite ? "ll-mode-lite" : "ll-mode-full"}${hasConsentClass}" ${shellBeaconAttrs}>
 <main class="ll-bio-container">
 <header class="${headerClass}">
 ${bannerCoverMarkup}
@@ -427,6 +456,7 @@ ${reportMarkup}
 </footer>
 </main>
 </div>
+${consentBarMarkup}
 <script>${PUBLIC_BIO_INLINE_SCRIPT}</script>
 </body>
 </html>`;

@@ -11,13 +11,23 @@ export const metadata: Metadata = {
   title: "Create account",
 };
 
-export default async function SignupPage() {
+export default async function SignupPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ ref?: string }>;
+}) {
   const reqHeaders = await headers();
   const env = getEnv();
   const session = await getAuth().api.getSession({ headers: reqHeaders });
   if (session?.user?.id) {
     redirect("/dashboard");
   }
+
+  const resolvedSearch = await searchParams;
+  const referredBySlug =
+    typeof resolvedSearch?.ref === "string" && resolvedSearch.ref.trim().length >= 2
+      ? resolvedSearch.ref.trim().toLowerCase()
+      : undefined;
 
   const organicSignupEnabled = await isFeatureEnabled("organic_signup_enabled");
 
@@ -32,6 +42,7 @@ export default async function SignupPage() {
       trialDurationDays={env.TRIAL_DURATION_DAYS}
       organicSignupEnabled={organicSignupEnabled}
       couponPrefix={env.COUPON_CODE_PREFIX}
+      referredBySlug={referredBySlug}
     />
   );
 }

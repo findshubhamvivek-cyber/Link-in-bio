@@ -1,0 +1,52 @@
+[
+  {
+    "tier": "STARTER",
+    "name": "Starter",
+    "tagline": "Everything a solo creator needs for a fast, calm link-in-bio page.",
+    "profileLimit": 1,
+    "highlighted": false,
+    "prices": {
+      "USD": {
+        "monthly": { "amount": 5, "display": "$5", "periodLabel": "/mo" },
+        "yearly": { "amount": 48, "display": "$48", "periodLabel": "/yr", "effectiveMonthly": "$4/mo", "savingsLabel": "Save 20%" }
+      },
+      "INR": {
+        "monthly": { "amount": 249, "display": "₹249", "periodLabel": "/mo" },
+        "yearly": { "amount": 1999, "display": "₹1,999", "periodLabel": "/yr", "effectiveMonthly": "₹167/mo", "savingsLabel": "Save 33%" }
+      }
+    },
+    "features": [
+      "1 custom profile handle with 90-day redirects",
+      "All 6 block types & 6 link card layouts",
+      "6 curated themes, gradients & custom palette tokens",
+      "Edge-cached plain-HTML delivery (< 10 KB JS)",
+      "Timezone-aware click & view analytics",
+      "Automatic outbound link safety scanning"
+    ]
+  },
+  {
+    "tier": "PRO",
+    "name": "Pro",
+    "tagline": "Built for multi-brand creators, studios, and growing teams.",
+    "profileLimit": 5,
+    "highlighted": true,
+    "prices": {
+      "USD": {
+        "monthly": { "amount": 12, "display": "$12", "periodLabel": "/mo" },
+        "yearly": { "amount": 120, "display": "$120", "periodLabel": "/yr", "effectiveMonthly": "$10/mo", "savingsLabel": "Save 17%" }
+      },
+      "INR": {
+        "monthly": { "amount": 499, "display": "₹499", "periodLabel": "/mo" },
+        "yearly": { "amount": 4999, "display": "₹4,999", "periodLabel": "/yr", "effectiveMonthly": "₹417/mo", "savingsLabel": "Save 17%" }
+      }
+    },
+    "features": [
+      "Up to 5 profiles in one workspace",
+      "Everything in Starter plus duplicate-profile workflows",
+      "Per-block custom color & corner overrides",
+      "Consent-gated Meta Pixel & Google Analytics support",
+      "Priority media variants & WebP optimization",
+      "Full data export (JSON & CSV)"
+    ]
+  }
+]

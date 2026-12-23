@@ -1,6 +1,8 @@
+import { TRPCError } from "@trpc/server";
 import { count, eq } from "drizzle-orm";
 import { z } from "zod";
 import { profiles, workspaces } from "@/db/schema";
+import { buildInAppEntitlementBanner } from "@/lib/billing/reminders";
 import { createTRPCRouter, protectedProcedure } from "../init";
 
 export function isWorkspaceFullAccess(
@@ -16,8 +18,21 @@ export function isWorkspaceFullAccess(
   return false;
 }
 
+export function assertWorkspaceFullAccess(
+  workspace: { accessExpiresAt: Date; graceEndsAt: Date | null },
+  message = "Your workspace is in Lite mode. Reactivate your plan to make edits."
+): void {
+  if (!isWorkspaceFullAccess(workspace)) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message,
+    });
+  }
+}
+
 export const workspaceRouter = createTRPCRouter({
   current: protectedProcedure.query(async ({ ctx }) => {
+    const now = new Date();
     const [profileCountRow] = await ctx.db
       .select({ total: count() })
       .from(profiles)
@@ -26,8 +41,12 @@ export const workspaceRouter = createTRPCRouter({
     return {
       workspace: ctx.workspace,
       role: ctx.workspaceRole,
+      userTimezone: ctx.user.timezone,
       profileCount: Number(profileCountRow?.total ?? 0),
-      accessMode: isWorkspaceFullAccess(ctx.workspace) ? ("FULL" as const) : ("LITE" as const),
+      accessMode: isWorkspaceFullAccess(ctx.workspace, now)
+        ? ("FULL" as const)
+        : ("LITE" as const),
+      banner: buildInAppEntitlementBanner(ctx.workspace, now),
     };
   }),
 

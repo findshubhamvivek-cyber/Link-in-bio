@@ -7,6 +7,7 @@ import { createPresignedPutUpload, isStorageConfigured } from "@/lib/storage/s3"
 import { checkRateLimit } from "@/lib/trust/rate-limit";
 import { getImageProcessingQueue } from "@/worker/queues";
 import { createTRPCRouter, protectedProcedure } from "../init";
+import { assertWorkspaceFullAccess } from "./workspace";
 
 export const uploadRouter = createTRPCRouter({
   config: protectedProcedure.query(() => {
@@ -26,6 +27,11 @@ export const uploadRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to upload media."
+      );
+
       if (!isStorageConfigured()) {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",

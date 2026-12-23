@@ -2,27 +2,47 @@ import "dotenv/config";
 import { Worker } from "bullmq";
 import { getEnv } from "@/config/env";
 import { closeDb } from "@/db";
+import {
+  ensureMonthlyAnalyticsPartitions,
+  flushAnalyticsEventsBatch,
+} from "@/lib/analytics/pipeline";
+import {
+  runEntitlementLifecycle,
+  sweepPendingNotifications,
+} from "@/lib/billing/lifecycle";
+import { reconcileAllDodoSubscriptions } from "@/lib/billing/webhooks";
 import { flushDirtyCacheTags } from "@/lib/cache/purge-batcher";
+import { purgeExpiredDeletedAccounts } from "@/lib/compliance/hard-delete";
 import { recycleExpiredProspects } from "@/lib/growth/prospect-cleanup";
 import { logger } from "@/lib/logger";
 import { closeRedis } from "@/lib/redis";
+import { runWeeklySafeBrowsingSelfCheck } from "@/lib/trust/safe-browsing-check";
 import { processUploadedImage } from "./processors/image-processor";
 import { processLinkScanJob } from "./processors/link-scan-processor";
 import {
   closeQueues,
+  getAccountHardDeleteQueue,
+  getAnalyticsFlushQueue,
+  getAnalyticsPartitionsQueue,
+  getBillingReconcileQueue,
   getBullConnectionConfig,
   getCachePurgeQueue,
+  getEntitlementLifecycleQueue,
   getProspectCleanupQueue,
+  getReminderSweeperQueue,
+  getSafeBrowsingCheckQueue,
   QUEUE_NAMES,
-  type CachePurgeJobData,
   type ImageProcessingJobData,
   type LinkScanJobData,
-  type ProspectCleanupJobData,
+  type ScheduledTriggerJobData,
 } from "./queues";
 
 async function startWorker() {
   const env = getEnv();
   const connection = getBullConnectionConfig();
+
+  // Ensure current + upcoming monthly raw analytics partitions exist immediately on boot
+  await ensureMonthlyAnalyticsPartitions();
 
   const imageWorker = new Worker<ImageProcessingJobData>(
     QUEUE_NAMES.IMAGE_PROCESSING,
@@ -42,7 +62,7 @@ async function startWorker() {
     { connection, concurrency: env.WORKER_LINK_SCAN_CONCURRENCY }
   );
 
-  const cachePurgeWorker = new Worker<CachePurgeJobData>(
+  const cachePurgeWorker = new Worker<ScheduledTriggerJobData>(
     QUEUE_NAMES.CACHE_PURGE,
     async () => {
       await flushDirtyCacheTags();
@@ -50,7 +70,7 @@ async function startWorker() {
     { connection, concurrency: 1 }
   );
 
-  const prospectCleanupWorker = new Worker<ProspectCleanupJobData>(
+  const prospectCleanupWorker = new Worker<ScheduledTriggerJobData>(
     QUEUE_NAMES.PROSPECT_CLEANUP,
     async () => {
       await recycleExpiredProspects();
@@ -58,30 +78,125 @@ async function startWorker() {
     { connection, concurrency: 1 }
   );
 
-  await getCachePurgeQueue().upsertJobScheduler(
-    "cloudflare-purge-batcher",
-    { every: env.CF_PURGE_INTERVAL_SECONDS * 1000 },
-    {
-      name: "flush-dirty-tags",
-      data: { trigger: "scheduled" },
-    }
+  const analyticsFlushWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.ANALYTICS_FLUSH,
+    async () => {
+      await flushAnalyticsEventsBatch();
+    },
+    { connection, concurrency: 1 }
   );
 
-  await getProspectCleanupQueue().upsertJobScheduler(
-    "prospect-ttl-cleanup",
-    { every: env.PROSPECT_CLEANUP_INTERVAL_SECONDS * 1000 },
-    {
-      name: "recycle-expired-prospects",
-      data: { trigger: "scheduled" },
-    }
+  const analyticsPartitionsWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.ANALYTICS_PARTITIONS,
+    async () => {
+      await ensureMonthlyAnalyticsPartitions();
+    },
+    { connection, concurrency: 1 }
   );
 
-  for (const worker of [
+  const entitlementLifecycleWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.ENTITLEMENT_LIFECYCLE,
+    async () => {
+      await runEntitlementLifecycle();
+    },
+    { connection, concurrency: 1 }
+  );
+
+  const reminderSweeperWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.REMINDER_SWEEPER,
+    async () => {
+      await sweepPendingNotifications();
+    },
+    { connection, concurrency: 1 }
+  );
+
+  const billingReconcileWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.BILLING_RECONCILE,
+    async () => {
+      await reconcileAllDodoSubscriptions();
+    },
+    { connection, concurrency: 1 }
+  );
+
+  const accountHardDeleteWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.ACCOUNT_HARD_DELETE,
+    async () => {
+      await purgeExpiredDeletedAccounts();
+    },
+    { connection, concurrency: 1 }
+  );
+
+  const safeBrowsingWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.SAFE_BROWSING_CHECK,
+    async () => {
+      await runWeeklySafeBrowsingSelfCheck();
+    },
+    { connection, concurrency: 1 }
+  );
+
+  await Promise.all([
+    getCachePurgeQueue().upsertJobScheduler(
+      "cloudflare-purge-batcher",
+      { every: env.CF_PURGE_INTERVAL_SECONDS * 1000 },
+      { name: "flush-dirty-tags", data: { trigger: "scheduled" } }
+    ),
+    getProspectCleanupQueue().upsertJobScheduler(
+      "prospect-ttl-cleanup",
+      { every: env.PROSPECT_CLEANUP_INTERVAL_SECONDS * 1000 },
+      { name: "recycle-expired-prospects", data: { trigger: "scheduled" } }
+    ),
+    getAnalyticsFlushQueue().upsertJobScheduler(
+      "analytics-batch-flush",
+      { every: env.ANALYTICS_FLUSH_INTERVAL_SECONDS * 1000 },
+      { name: "flush-analytics-events", data: { trigger: "scheduled" } }
+    ),
+    getAnalyticsPartitionsQueue().upsertJobScheduler(
+      "analytics-partition-manager",
+      { every: env.ANALYTICS_PARTITION_INTERVAL_SECONDS * 1000 },
+      { name: "ensure-analytics-partitions", data: { trigger: "scheduled" } }
+    ),
+    getEntitlementLifecycleQueue().upsertJobScheduler(
+      "entitlement-lifecycle-hourly",
+      { every: env.ENTITLEMENT_LIFECYCLE_INTERVAL_SECONDS * 1000 },
+      { name: "run-entitlement-lifecycle", data: { trigger: "scheduled" } }
+    ),
+    getReminderSweeperQueue().upsertJobScheduler(
+      "reminder-outbox-sweeper",
+      { every: env.REMINDER_RETRY_INTERVAL_SECONDS * 1000 },
+      { name: "sweep-pending-reminders", data: { trigger: "scheduled" } }
+    ),
+    getBillingReconcileQueue().upsertJobScheduler(
+      "dodo-billing-reconcile",
+      { every: env.BILLING_RECONCILE_INTERVAL_SECONDS * 1000 },
+      { name: "reconcile-dodo-subscriptions", data: { trigger: "scheduled" } }
+    ),
+    getAccountHardDeleteQueue().upsertJobScheduler(
+      "account-hard-delete-daily",
+      { every: env.ACCOUNT_HARD_DELETE_INTERVAL_SECONDS * 1000 },
+      { name: "purge-deleted-accounts", data: { trigger: "scheduled" } }
+    ),
+    getSafeBrowsingCheckQueue().upsertJobScheduler(
+      "safe-browsing-self-check-weekly",
+      { every: env.SAFE_BROWSING_CHECK_INTERVAL_SECONDS * 1000 },
+      { name: "check-own-domains", data: { trigger: "scheduled" } }
+    ),
+  ]);
+
+  const allWorkers = [
     imageWorker,
     linkScanWorker,
     cachePurgeWorker,
     prospectCleanupWorker,
-  ]) {
+    analyticsFlushWorker,
+    analyticsPartitionsWorker,
+    entitlementLifecycleWorker,
+    reminderSweeperWorker,
+    billingReconcileWorker,
+    accountHardDeleteWorker,
+    safeBrowsingWorker,
+  ];
+
+  for (const worker of allWorkers) {
     worker.on("failed", (job, err) => {
       logger.error({ queue: worker.name, jobId: job?.id, err }, "Worker job failed");
     });
@@ -90,22 +205,18 @@ async function startWorker() {
   logger.info(
     {
       app: env.APP_NAME,
-      imageConcurrency: env.WORKER_IMAGE_CONCURRENCY,
-      linkScanConcurrency: env.WORKER_LINK_SCAN_CONCURRENCY,
-      purgeIntervalSeconds: env.CF_PURGE_INTERVAL_SECONDS,
-      prospectCleanupIntervalSeconds: env.PROSPECT_CLEANUP_INTERVAL_SECONDS,
+      workers: allWorkers.length,
+      analyticsFlushIntervalSeconds: env.ANALYTICS_FLUSH_INTERVAL_SECONDS,
+      entitlementIntervalSeconds: env.ENTITLEMENT_LIFECYCLE_INTERVAL_SECONDS,
+      reminderRetryIntervalSeconds: env.REMINDER_RETRY_INTERVAL_SECONDS,
+      billingReconcileIntervalSeconds: env.BILLING_RECONCILE_INTERVAL_SECONDS,
     },
     "BullMQ worker started"
   );
 
   const shutdown = async (signal: string) => {
     logger.info({ signal }, "Shutting down BullMQ worker");
-    await Promise.all([
-      imageWorker.close(),
-      linkScanWorker.close(),
-      cachePurgeWorker.close(),
-      prospectCleanupWorker.close(),
-    ]);
+    await Promise.all(allWorkers.map((w) => w.close()));
     await closeQueues();
     await closeRedis();
     await closeDb();

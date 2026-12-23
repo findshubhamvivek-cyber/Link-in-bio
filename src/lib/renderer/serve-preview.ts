@@ -147,6 +147,7 @@ export async function renderProspectPreviewResponse(
     seoTitle: `${record.profile.displayName} (Preview) | ${env.APP_NAME}`,
     seoDescription: record.profile.bio,
     isNoindex: true,
+    disableBeacon: true,
   });
 
   return new Response(injectPreviewBanner(baseHtml, env.APP_NAME), {

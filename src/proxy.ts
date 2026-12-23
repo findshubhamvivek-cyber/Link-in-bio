@@ -12,10 +12,14 @@ const APP_ONLY_PREFIXES = [
 const SYSTEM_PREFIXES = [
   "/api",
   "/_next",
+  "/_e",
   "/bio",
   "/p",
   "/claim",
   "/support",
+  "/pricing",
+  "/privacy",
+  "/terms",
   "/icon.svg",
   "/favicon.ico",
   "/robots.txt",
@@ -33,6 +37,13 @@ function matchesPrefix(pathname: string, prefixes: string[]): boolean {
 
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+
+  if (pathname === "/_e") {
+    const rewriteUrl = request.nextUrl.clone();
+    rewriteUrl.pathname = "/api/e";
+    return NextResponse.rewrite(rewriteUrl);
+  }
+
   if (matchesPrefix(pathname, SYSTEM_PREFIXES)) {
     return NextResponse.next();
   }
