@@ -1,7 +1,10 @@
 import { z } from "zod";
+import blockCatalogData from "../../../data/block-catalog.json";
+import embedProvidersData from "../../../data/embed-providers.json";
+import shaderPresetsData from "../../../data/shader-presets.json";
 import socialPlatformsData from "../../../data/social-platforms.json";
 import { DESIGN_TOKENS } from "@/config/design-tokens";
-import { isAllowListedEmbedUrl } from "@/lib/renderer/embeds";
+import { isAllowListedEmbedUrl, type MediaProviderId } from "@/lib/renderer/embeds";
 
 const hexColorSchema = z
   .string()
@@ -14,7 +17,7 @@ const safeGradientSchema = z
     "Gradient must follow linear-gradient(<deg>deg, #RRGGBB 0%, #RRGGBB 100%)"
   );
 
-const safeHttpUrlSchema = z
+export const safeHttpUrlSchema = z
   .string()
   .url()
   .refine(
@@ -24,12 +27,28 @@ const safeHttpUrlSchema = z
     "URL must use http or https without unsafe characters"
   );
 
+const SHADER_PRESET_IDS = (shaderPresetsData as Array<{ id: string }>).map(
+  (item) => item.id
+) as [string, ...string[]];
+
+export const animatedPresetSchema = z.enum(SHADER_PRESET_IDS);
+export type AnimatedPresetId = z.infer<typeof animatedPresetSchema>;
+
 export const themeSchemaV1 = z
   .object({
     v: z.literal(1),
-    headerLayout: z.enum(["classic", "banner"]).default("classic"),
-    backgroundMode: z.enum(["solid", "gradient", "image"]).default("solid"),
+    headerLayout: z
+      .enum(["classic", "banner", "business", "headshot"])
+      .default("classic"),
+    backgroundMode: z
+      .enum(["solid", "gradient", "image", "split", "animated"])
+      .default("solid"),
     backgroundValue: z.string().min(1).max(500).default(DESIGN_TOKENS.canvas),
+    animatedPreset: animatedPresetSchema.optional(),
+    splitSecondaryColor: hexColorSchema.optional(),
+    imageScrimOpacity: z.number().min(0).max(0.9).default(0.35),
+    desktopBackgroundColor: hexColorSchema.optional(),
+    enableSheet: z.boolean().default(false),
     bannerColor: hexColorSchema.default(DESIGN_TOKENS.brand),
     bannerImageUrl: safeHttpUrlSchema.optional(),
     surfaceColor: hexColorSchema.default(DESIGN_TOKENS.canvas),
@@ -37,16 +56,24 @@ export const themeSchemaV1 = z
     mutedTextColor: hexColorSchema.default(DESIGN_TOKENS.inkSecondary),
     accentColor: hexColorSchema.default(DESIGN_TOKENS.brand),
     borderColor: hexColorSchema.default(DESIGN_TOKENS.border),
-    buttonStyle: z.enum(["flat", "outline", "shadow"]).default("shadow"),
+    buttonStyle: z
+      .enum(["flat", "outline", "shadow", "concave", "convex", "frosted_glass"])
+      .default("shadow"),
+    buttonHardShadow: z.boolean().default(false),
+    attentionEffect: z.enum(["none", "lift", "pulse", "glow"]).default("none"),
+    socialIconsPosition: z.enum(["inline", "top", "bottom"]).default("inline"),
     buttonRadius: z.enum(["md", "lg", "pill"]).default("lg"),
     fontPair: z.enum(["jakarta", "editorial", "mono"]).default("jakarta"),
   })
   .superRefine((val, ctx) => {
-    if (val.backgroundMode === "solid" && !hexColorSchema.safeParse(val.backgroundValue).success) {
+    if (
+      (val.backgroundMode === "solid" || val.backgroundMode === "split") &&
+      !hexColorSchema.safeParse(val.backgroundValue).success
+    ) {
       ctx.addIssue({
         code: "custom",
         path: ["backgroundValue"],
-        message: "Solid background must be a 6-digit hex color.",
+        message: "Solid or split background must be a 6-digit hex color.",
       });
     }
     if (
@@ -69,6 +96,16 @@ export const themeSchemaV1 = z
         message: "Image background must be a valid https:// image URL.",
       });
     }
+    if (
+      val.backgroundMode === "animated" &&
+      !animatedPresetSchema.safeParse(val.animatedPreset ?? val.backgroundValue).success
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["animatedPreset"],
+        message: "Animated background must reference a supported shader preset.",
+      });
+    }
   });
 
 export type ThemeConfig = z.infer<typeof themeSchemaV1>;
@@ -86,7 +123,6 @@ export function migrateTheme(raw: unknown): ThemeConfig {
         return parsed.data;
       }
     }
-    // Best-effort migration for unversioned legacy objects
     const migrated = themeSchemaV1.safeParse({ ...candidate, v: 1 });
     if (migrated.success) {
       return migrated.data;
@@ -109,6 +145,29 @@ export const profileSettingsSchema = z.object({
 });
 
 export type ProfileSettings = z.infer<typeof profileSettingsSchema>;
+
+export const vcardConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  fullName: z.string().trim().max(120).optional(),
+  organization: z.string().trim().max(120).optional(),
+  jobTitle: z.string().trim().max(120).optional(),
+  email: z.string().trim().email().max(160).optional(),
+  phone: z
+    .string()
+    .trim()
+    .regex(/^[+0-9()\-\s.]{5,32}$/, "Phone must contain 5-32 digits or standard separators")
+    .optional(),
+  website: safeHttpUrlSchema.optional(),
+  location: z.string().trim().max(160).optional(),
+  note: z.string().trim().max(300).optional(),
+});
+
+export type VcardConfig = z.infer<typeof vcardConfigSchema>;
+
+export function migrateVcardConfig(raw: unknown): VcardConfig {
+  const parsed = vcardConfigSchema.safeParse(raw ?? {});
+  return parsed.success ? parsed.data : { enabled: false };
+}
 
 export const trackingPixelsSchema = z
   .object({
@@ -136,16 +195,36 @@ export const customStylesSchema = z
 
 export type CustomStyles = z.infer<typeof customStylesSchema>;
 
-export const linkLayoutSchema = z.enum([
-  "button",
-  "button_caption",
-  "thumbnail_basic",
-  "thumbnail_highlight",
-  "grid_2",
-  "grid_3",
-]);
+const LINK_LAYOUT_IDS = (
+  blockCatalogData as { linkLayouts: Array<{ id: string }> }
+).linkLayouts.map((item) => item.id) as [string, ...string[]];
 
+export const linkLayoutSchema = z.enum(LINK_LAYOUT_IDS);
 export type LinkLayout = z.infer<typeof linkLayoutSchema>;
+
+export const ALL_BLOCK_TYPES = [
+  "LINK",
+  "SOCIALS",
+  "TEXT",
+  "DIVIDER",
+  "MEDIA",
+  "FOLDER",
+  "FORM",
+  "COUNTDOWN",
+  "FILE_DOWNLOAD",
+  "ANNOUNCE",
+  "FAQ",
+  "TESTIMONIALS",
+  "TIMELINE",
+  "RESUME",
+  "CALENDAR",
+  "QUOTE",
+  "MARQUEE",
+  "INSTAGRAM",
+] as const;
+
+export const blockTypeSchema = z.enum(ALL_BLOCK_TYPES);
+export type BlockType = z.infer<typeof blockTypeSchema>;
 
 export const linkBlockDataV1Schema = z.object({
   v: z.literal(1),
@@ -179,7 +258,7 @@ export const socialItemSchema = z.object({
 
 export const socialsBlockDataV1Schema = z.object({
   v: z.literal(1),
-  items: z.array(socialItemSchema).max(20),
+  items: z.array(socialItemSchema).max(30),
 });
 
 export const textBlockDataV1Schema = z.object({
@@ -194,10 +273,14 @@ export const dividerBlockDataV1Schema = z.object({
   label: z.string().max(48).optional(),
 });
 
+const EMBED_PROVIDER_IDS = (embedProvidersData as Array<{ id: MediaProviderId }>).map(
+  (item) => item.id
+) as [MediaProviderId, ...MediaProviderId[]];
+
 export const mediaBlockDataV1Schema = z
   .object({
     v: z.literal(1),
-    provider: z.enum(["youtube", "spotify", "vimeo"]),
+    provider: z.enum(EMBED_PROVIDER_IDS),
     embedUrl: safeHttpUrlSchema,
     sourceUrl: safeHttpUrlSchema.optional(),
     aspectRatio: z.enum(["16:9", "compact", "tall"]).default("16:9"),
@@ -218,7 +301,163 @@ export const folderBlockDataV1Schema = z.object({
   description: z.string().max(160).optional(),
 });
 
-export type BlockType = "LINK" | "SOCIALS" | "TEXT" | "DIVIDER" | "MEDIA" | "FOLDER";
+export const formFieldSchema = z.object({
+  id: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]{0,31}$/, "Field ID must be lowercase alphanumeric/underscore"),
+  label: z.string().trim().min(1).max(80),
+  type: z.enum(["email", "text", "textarea", "select", "checkbox"]),
+  required: z.boolean().default(false),
+  placeholder: z.string().max(120).optional(),
+  options: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
+});
+
+export type FormFieldDefinition = z.infer<typeof formFieldSchema>;
+
+export const formBlockDataV1Schema = z.object({
+  v: z.literal(1),
+  description: z.string().max(240).optional(),
+  submitLabel: z.string().trim().min(1).max(48).default("Submit"),
+  successMessage: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .default("Thanks! Your response has been recorded."),
+  consentText: z.string().max(240).optional(),
+  notifyCreatorEmail: z.boolean().default(false),
+  fields: z.array(formFieldSchema).min(1).max(8),
+});
+
+export const countdownBlockDataV1Schema = z.object({
+  v: z.literal(1),
+  targetIso: z.string().datetime({ offset: true }),
+  subtitle: z.string().max(160).optional(),
+  expiredLabel: z.string().trim().min(1).max(80).default("Live now"),
+  ctaLabel: z.string().trim().max(48).optional(),
+  ctaUrl: safeHttpUrlSchema.optional(),
+});
+
+export const fileDownloadBlockDataV1Schema = z.object({
+  v: z.literal(1),
+  description: z.string().max(200).optional(),
+  buttonLabel: z.string().trim().min(1).max(48).default("Download file"),
+  fileName: z.string().trim().max(180).optional(),
+  fileSizeBytes: z.number().int().nonnegative().optional(),
+  fileMime: z.string().max(120).optional(),
+});
+
+export const announceBlockDataV1Schema = z.object({
+  v: z.literal(1),
+  style: z.enum(["banner", "card", "popup"]).default("card"),
+  body: z.string().trim().min(1).max(320),
+  badge: z.string().trim().max(32).optional(),
+  ctaLabel: z.string().trim().max(48).optional(),
+  ctaUrl: safeHttpUrlSchema.optional(),
+  dismissible: z.boolean().default(true),
+});
+
+export const faqBlockDataV1Schema = z.object({
+  v: z.literal(1),
+  items: z
+    .array(
+      z.object({
+        question: z.string().trim().min(1).max(160),
+        answer: z.string().trim().min(1).max(800),
+      })
+    )
+    .min(1)
+    .max(15),
+});
+
+export const testimonialsBlockDataV1Schema = z.object({
+  v: z.literal(1),
+  items: z
+    .array(
+      z.object({
+        quote: z.string().trim().min(1).max(400),
+        author: z.string().trim().min(1).max(80),
+        role: z.string().trim().max(80).optional(),
+        rating: z.number().int().min(1).max(5).optional(),
+      })
+    )
+    .min(1)
+    .max(10),
+});
+
+export const timelineBlockDataV1Schema = z.object({
+  v: z.literal(1),
+  items: z
+    .array(
+      z.object({
+        dateLabel: z.string().trim().min(1).max(40),
+        title: z.string().trim().min(1).max(120),
+        description: z.string().trim().max(300).optional(),
+      })
+    )
+    .min(1)
+    .max(15),
+});
+
+export const resumeBlockDataV1Schema = z.object({
+  v: z.literal(1),
+  items: z
+    .array(
+      z.object({
+        role: z.string().trim().min(1).max(100),
+        organization: z.string().trim().min(1).max(100),
+        period: z.string().trim().min(1).max(48),
+        summary: z.string().trim().max(300).optional(),
+      })
+    )
+    .min(1)
+    .max(15),
+});
+
+export const calendarBlockDataV1Schema = z.object({
+  v: z.literal(1),
+  items: z
+    .array(
+      z.object({
+        dateLabel: z.string().trim().min(1).max(48),
+        title: z.string().trim().min(1).max(120),
+        location: z.string().trim().max(100).optional(),
+        url: safeHttpUrlSchema.optional(),
+      })
+    )
+    .min(1)
+    .max(15),
+});
+
+export const quoteBlockDataV1Schema = z.object({
+  v: z.literal(1),
+  text: z.string().trim().min(1).max(400),
+  author: z.string().trim().max(80).optional(),
+  source: z.string().trim().max(100).optional(),
+});
+
+export const marqueeBlockDataV1Schema = z.object({
+  v: z.literal(1),
+  items: z.array(z.string().trim().min(1).max(80)).min(1).max(12),
+  speed: z.enum(["slow", "normal", "fast"]).default("normal"),
+});
+
+export const instagramBlockDataV1Schema = z.object({
+  v: z.literal(1),
+  columns: z.union([z.literal(2), z.literal(3)]).default(3),
+  items: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(80),
+        caption: z.string().max(400).optional(),
+        mediaUrl: safeHttpUrlSchema,
+        permalink: safeHttpUrlSchema,
+        extractedUrl: safeHttpUrlSchema.optional(),
+      })
+    )
+    .max(24)
+    .default([]),
+});
 
 export type LinkBlockData = z.infer<typeof linkBlockDataV1Schema>;
 export type SocialsBlockData = z.infer<typeof socialsBlockDataV1Schema>;
@@ -226,6 +465,18 @@ export type TextBlockData = z.infer<typeof textBlockDataV1Schema>;
 export type DividerBlockData = z.infer<typeof dividerBlockDataV1Schema>;
 export type MediaBlockData = z.infer<typeof mediaBlockDataV1Schema>;
 export type FolderBlockData = z.infer<typeof folderBlockDataV1Schema>;
+export type FormBlockData = z.infer<typeof formBlockDataV1Schema>;
+export type CountdownBlockData = z.infer<typeof countdownBlockDataV1Schema>;
+export type FileDownloadBlockData = z.infer<typeof fileDownloadBlockDataV1Schema>;
+export type AnnounceBlockData = z.infer<typeof announceBlockDataV1Schema>;
+export type FaqBlockData = z.infer<typeof faqBlockDataV1Schema>;
+export type TestimonialsBlockData = z.infer<typeof testimonialsBlockDataV1Schema>;
+export type TimelineBlockData = z.infer<typeof timelineBlockDataV1Schema>;
+export type ResumeBlockData = z.infer<typeof resumeBlockDataV1Schema>;
+export type CalendarBlockData = z.infer<typeof calendarBlockDataV1Schema>;
+export type QuoteBlockData = z.infer<typeof quoteBlockDataV1Schema>;
+export type MarqueeBlockData = z.infer<typeof marqueeBlockDataV1Schema>;
+export type InstagramBlockData = z.infer<typeof instagramBlockDataV1Schema>;
 
 export type BlockData =
   | LinkBlockData
@@ -233,7 +484,19 @@ export type BlockData =
   | TextBlockData
   | DividerBlockData
   | MediaBlockData
-  | FolderBlockData;
+  | FolderBlockData
+  | FormBlockData
+  | CountdownBlockData
+  | FileDownloadBlockData
+  | AnnounceBlockData
+  | FaqBlockData
+  | TestimonialsBlockData
+  | TimelineBlockData
+  | ResumeBlockData
+  | CalendarBlockData
+  | QuoteBlockData
+  | MarqueeBlockData
+  | InstagramBlockData;
 
 export function validateBlockData(type: BlockType, raw: unknown): BlockData {
   switch (type) {
@@ -249,6 +512,30 @@ export function validateBlockData(type: BlockType, raw: unknown): BlockData {
       return mediaBlockDataV1Schema.parse(raw);
     case "FOLDER":
       return folderBlockDataV1Schema.parse(raw);
+    case "FORM":
+      return formBlockDataV1Schema.parse(raw);
+    case "COUNTDOWN":
+      return countdownBlockDataV1Schema.parse(raw);
+    case "FILE_DOWNLOAD":
+      return fileDownloadBlockDataV1Schema.parse(raw);
+    case "ANNOUNCE":
+      return announceBlockDataV1Schema.parse(raw);
+    case "FAQ":
+      return faqBlockDataV1Schema.parse(raw);
+    case "TESTIMONIALS":
+      return testimonialsBlockDataV1Schema.parse(raw);
+    case "TIMELINE":
+      return timelineBlockDataV1Schema.parse(raw);
+    case "RESUME":
+      return resumeBlockDataV1Schema.parse(raw);
+    case "CALENDAR":
+      return calendarBlockDataV1Schema.parse(raw);
+    case "QUOTE":
+      return quoteBlockDataV1Schema.parse(raw);
+    case "MARQUEE":
+      return marqueeBlockDataV1Schema.parse(raw);
+    case "INSTAGRAM":
+      return instagramBlockDataV1Schema.parse(raw);
   }
 }
 

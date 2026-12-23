@@ -1,13 +1,13 @@
-import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { DESIGN_TOKENS } from "@/config/design-tokens";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
-import { blocks, profiles, prospectClaims, uploads } from "@/db/schema";
+import { blocks, profiles, profileTabs, prospectClaims, uploads } from "@/db/schema";
 import { hashOpaqueToken } from "@/lib/growth/prospect-pool";
 import { getAllowedFrameOrigins } from "@/lib/renderer/embeds";
 import { renderPublicBioHtml, renderUnavailableHtml } from "@/lib/renderer/html";
 import { buildProfileViewModel } from "@/lib/renderer/view-model";
-import { migrateBlockData, migrateTheme } from "@/lib/schemas/bio";
+import { migrateBlockData, migrateTheme, migrateVcardConfig } from "@/lib/schemas/bio";
 
 function buildPreviewCsp(allowMediaFrames: boolean): string {
   const frameSrc = allowMediaFrames
@@ -81,11 +81,26 @@ export async function renderProspectPreviewResponse(
     })
     .where(eq(prospectClaims.id, record.claim.id));
 
-  const profileBlocks = await db
-    .select()
-    .from(blocks)
-    .where(and(eq(blocks.profileId, record.profile.id), eq(blocks.isHidden, false)))
-    .orderBy(asc(blocks.orderKey), asc(blocks.createdAt));
+  const [profileBlocks, tabRows] = await Promise.all([
+    db
+      .select()
+      .from(blocks)
+      .where(
+        and(
+          eq(blocks.profileId, record.profile.id),
+          eq(blocks.isHidden, false),
+          isNull(blocks.deletedAt)
+        )
+      )
+      .orderBy(asc(blocks.orderKey), asc(blocks.createdAt)),
+    db
+      .select()
+      .from(profileTabs)
+      .where(
+        and(eq(profileTabs.profileId, record.profile.id), eq(profileTabs.isVisible, true))
+      )
+      .orderBy(asc(profileTabs.orderKey), asc(profileTabs.createdAt)),
+  ]);
 
   const thumbIds = Array.from(
     new Set(
@@ -122,15 +137,25 @@ export async function renderProspectPreviewResponse(
       liteLinkIds: record.profile.liteLinkIds,
       showShareButton: false,
       showReportLink: true,
+      vcardEnabled: migrateVcardConfig(record.profile.vcardConfig).enabled,
     },
+    tabs: tabRows.map((t) => ({
+      id: t.id,
+      slug: t.slug,
+      label: t.label,
+      isDefault: t.isDefault,
+      isVisible: t.isVisible,
+    })),
     blocks: profileBlocks.map((b) => ({
       id: b.id,
+      tabId: b.tabId,
       parentFolderId: b.parentFolderId,
       type: b.type,
       layout: b.layout,
       title: b.title,
       url: b.url,
       thumbnailUrl: b.thumbnailUploadId ? (thumbUrlById.get(b.thumbnailUploadId) ?? null) : null,
+      fileUploadId: b.fileUploadId,
       data: migrateBlockData(b.type, b.data),
       customStyles: b.customStyles,
       isHidden: b.isHidden,

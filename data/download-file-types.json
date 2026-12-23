@@ -1,0 +1,15 @@
+[
+  { "mime": "application/pdf", "ext": "pdf", "label": "PDF Document" },
+  { "mime": "application/zip", "ext": "zip", "label": "ZIP Archive" },
+  { "mime": "image/png", "ext": "png", "label": "PNG Image" },
+  { "mime": "image/jpeg", "ext": "jpg", "label": "JPEG Image" },
+  { "mime": "image/webp", "ext": "webp", "label": "WebP Image" },
+  { "mime": "audio/mpeg", "ext": "mp3", "label": "MP3 Audio" },
+  { "mime": "application/epub+zip", "ext": "epub", "label": "EPUB eBook" },
+  {
+    "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "ext": "docx",
+    "label": "Word Document"
+  },
+  { "mime": "text/csv", "ext": "csv", "label": "CSV Spreadsheet" }
+]

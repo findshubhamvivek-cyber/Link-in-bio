@@ -37,9 +37,9 @@ describe("Phase 2: Theme Engine, 6 Block Types, Reordering, RSC Bypass & Cloudfl
     await closeDb();
   });
 
-  it("validates all 6 curated presets and rejects unsafe CSS injections in themes and customStyles", () => {
+  it("validates all curated presets and rejects unsafe CSS injections in themes and customStyles", () => {
     const presets = getThemePresets();
-    expect(presets).toHaveLength(6);
+    expect(presets.length).toBeGreaterThanOrEqual(6);
     for (const preset of presets) {
       expect(() => themeSchemaV1.parse(preset.theme)).not.toThrow();
     }

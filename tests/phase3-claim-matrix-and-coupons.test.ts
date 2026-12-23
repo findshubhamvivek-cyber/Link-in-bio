@@ -17,6 +17,7 @@ import {
   workspaces,
 } from "@/db/schema";
 import { getAuth } from "@/lib/auth";
+import { createDefaultTheme } from "@/lib/schemas/bio";
 import {
   ClaimServiceError,
   completeClaimWithCode,
@@ -403,21 +404,7 @@ describe("Phase 3: Private Previews, Claim Matrix (§3.5), Opt-out, TTL Cleanup 
       workspaceId: paidUser.workspace.id,
       slug: uniqueTestId("existingpaid"),
       displayName: "Existing Paid Page",
-      theme: {
-        v: 1,
-        headerLayout: "classic",
-        backgroundMode: "solid",
-        backgroundValue: "#FFFFFF",
-        bannerColor: "#E05A47",
-        surfaceColor: "#FFFFFF",
-        textColor: "#222222",
-        mutedTextColor: "#6A6A6A",
-        accentColor: "#E05A47",
-        borderColor: "#EBEBEB",
-        buttonStyle: "shadow",
-        buttonRadius: "lg",
-        fontPair: "jakarta",
-      },
+      theme: createDefaultTheme(),
     });
 
     const row4Slug = uniqueTestId("row4");

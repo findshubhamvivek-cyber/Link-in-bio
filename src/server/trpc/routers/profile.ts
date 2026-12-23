@@ -1,18 +1,27 @@
 import { TRPCError } from "@trpc/server";
-import { and, asc, count, eq, inArray } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { getEnv } from "@/config/env";
-import { blocks, profiles, slugRedirects, templates, uploads } from "@/db/schema";
+import {
+  blocks,
+  profiles,
+  profileTabs,
+  slugRedirects,
+  templates,
+  uploads,
+} from "@/db/schema";
 import { markProfileDirty } from "@/lib/cache/purge-batcher";
 import { getThemePresetById, getThemePresets } from "@/lib/renderer/presets";
 import {
   createDefaultTheme,
   migrateBlockData,
   migrateTheme,
+  migrateVcardConfig,
   profileSettingsSchema,
   seoConfigSchema,
   themeSchemaV1,
   trackingPixelsSchema,
+  vcardConfigSchema,
 } from "@/lib/schemas/bio";
 import { checkSlugAvailability } from "@/lib/trust/slug";
 import { createTRPCRouter, protectedProcedure } from "../init";
@@ -73,11 +82,22 @@ export const profileRouter = createTRPCRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Profile not found." });
       }
 
-      const profileBlocks = await ctx.db
-        .select()
-        .from(blocks)
-        .where(eq(blocks.profileId, row.profile.id))
-        .orderBy(asc(blocks.orderKey), asc(blocks.createdAt));
+      const [profileBlocks, tabsRows, trashCountRows] = await Promise.all([
+        ctx.db
+          .select()
+          .from(blocks)
+          .where(and(eq(blocks.profileId, row.profile.id), isNull(blocks.deletedAt)))
+          .orderBy(asc(blocks.orderKey), asc(blocks.createdAt)),
+        ctx.db
+          .select()
+          .from(profileTabs)
+          .where(eq(profileTabs.profileId, row.profile.id))
+          .orderBy(asc(profileTabs.orderKey), asc(profileTabs.createdAt)),
+        ctx.db
+          .select({ total: count() })
+          .from(blocks)
+          .where(and(eq(blocks.profileId, row.profile.id), isNotNull(blocks.deletedAt))),
+      ]);
 
       const thumbIds = Array.from(
         new Set(
@@ -86,15 +106,45 @@ export const profileRouter = createTRPCRouter({
             .filter((id): id is string => Boolean(id))
         )
       );
+      const fileIds = Array.from(
+        new Set(
+          profileBlocks
+            .map((b) => b.fileUploadId)
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+      const allUploadIds = Array.from(new Set([...thumbIds, ...fileIds]));
       const thumbUrlById = new Map<string, string>();
-      if (thumbIds.length > 0) {
-        const thumbRows = await ctx.db
-          .select({ id: uploads.id, publicUrl: uploads.publicUrl, variants: uploads.variants })
+      const fileMetaById = new Map<
+        string,
+        { filename: string; size: number; mime: string; status: string }
+      >();
+      if (allUploadIds.length > 0) {
+        const uploadRows = await ctx.db
+          .select({
+            id: uploads.id,
+            publicUrl: uploads.publicUrl,
+            variants: uploads.variants,
+            isPrivate: uploads.isPrivate,
+            originalFilename: uploads.originalFilename,
+            size: uploads.size,
+            mime: uploads.mime,
+            status: uploads.status,
+          })
           .from(uploads)
-          .where(inArray(uploads.id, thumbIds));
-        for (const thumb of thumbRows) {
-          const url = resolveUploadUrl(thumb, "md");
-          if (url) thumbUrlById.set(thumb.id, url);
+          .where(inArray(uploads.id, allUploadIds));
+        for (const item of uploadRows) {
+          if (item.isPrivate) {
+            fileMetaById.set(item.id, {
+              filename: item.originalFilename ?? "download",
+              size: item.size,
+              mime: item.mime,
+              status: item.status,
+            });
+          } else {
+            const url = resolveUploadUrl(item, "md");
+            if (url) thumbUrlById.set(item.id, url);
+          }
         }
       }
 
@@ -102,10 +152,16 @@ export const profileRouter = createTRPCRouter({
         ...row.profile,
         avatarUrl: resolveUploadUrl(row.avatar, "sm"),
         theme: migrateTheme(row.profile.theme),
+        vcardConfig: migrateVcardConfig(row.profile.vcardConfig),
+        tabs: tabsRows,
+        trashCount: Number(trashCountRows[0]?.total ?? 0),
         blocks: profileBlocks.map((block) => ({
           ...block,
           thumbnailUrl: block.thumbnailUploadId
             ? (thumbUrlById.get(block.thumbnailUploadId) ?? null)
+            : null,
+          fileMeta: block.fileUploadId
+            ? (fileMetaById.get(block.fileUploadId) ?? null)
             : null,
           data: migrateBlockData(block.type, block.data),
         })),
@@ -190,6 +246,7 @@ export const profileRouter = createTRPCRouter({
         theme: themeSchemaV1.optional(),
         seo: seoConfigSchema.optional(),
         settings: profileSettingsSchema.optional(),
+        vcardConfig: vcardConfigSchema.optional(),
         trackingPixels: trackingPixelsSchema.optional(),
         liteLinkIds: z.array(z.string().uuid()).max(20).optional(),
       })
@@ -207,6 +264,7 @@ export const profileRouter = createTRPCRouter({
           input.theme !== undefined ||
           input.seo !== undefined ||
           input.settings !== undefined ||
+          input.vcardConfig !== undefined ||
           input.trackingPixels !== undefined;
 
         if (attemptingDisallowedEdit || input.liteLinkIds === undefined) {
@@ -311,6 +369,7 @@ export const profileRouter = createTRPCRouter({
             theme: input.theme ?? existing.theme,
             seo: input.seo ?? existing.seo,
             settings: input.settings ?? existing.settings,
+            vcardConfig: input.vcardConfig ?? existing.vcardConfig,
             trackingPixels: input.trackingPixels ?? existing.trackingPixels,
             liteLinkIds: input.liteLinkIds ?? existing.liteLinkIds,
             updatedAt: now,
@@ -470,11 +529,18 @@ export const profileRouter = createTRPCRouter({
         });
       }
 
-      const sourceBlocks = await ctx.db
-        .select()
-        .from(blocks)
-        .where(eq(blocks.profileId, source.id))
-        .orderBy(asc(blocks.orderKey), asc(blocks.createdAt));
+      const [sourceTabs, sourceBlocks] = await Promise.all([
+        ctx.db
+          .select()
+          .from(profileTabs)
+          .where(eq(profileTabs.profileId, source.id))
+          .orderBy(asc(profileTabs.orderKey), asc(profileTabs.createdAt)),
+        ctx.db
+          .select()
+          .from(blocks)
+          .where(and(eq(blocks.profileId, source.id), isNull(blocks.deletedAt)))
+          .orderBy(asc(blocks.orderKey), asc(blocks.createdAt)),
+      ]);
 
       const isNoindex =
         ctx.workspace.subscriptionStatus === "PROSPECT" || !ctx.user.emailVerified;
@@ -491,9 +557,26 @@ export const profileRouter = createTRPCRouter({
             theme: migrateTheme(source.theme),
             seo: source.seo,
             settings: source.settings,
+            vcardConfig: migrateVcardConfig(source.vcardConfig),
             isNoindex,
           })
           .returning();
+
+        const tabIdMap = new Map<string, string>();
+        for (const tab of sourceTabs) {
+          const [insertedTab] = await tx
+            .insert(profileTabs)
+            .values({
+              profileId: created.id,
+              slug: tab.slug,
+              label: tab.label,
+              orderKey: tab.orderKey,
+              isDefault: tab.isDefault,
+              isVisible: tab.isVisible,
+            })
+            .returning({ id: profileTabs.id });
+          tabIdMap.set(tab.id, insertedTab.id);
+        }
 
         // Insert top-level blocks (including folders) first so folder UUIDs can be remapped
         const folderIdMap = new Map<string, string>();
@@ -501,10 +584,12 @@ export const profileRouter = createTRPCRouter({
         const children = sourceBlocks.filter((b) => Boolean(b.parentFolderId));
 
         for (const item of topLevel) {
+          const mappedTabId = item.tabId ? (tabIdMap.get(item.tabId) ?? null) : null;
           const [inserted] = await tx
             .insert(blocks)
             .values({
               profileId: created.id,
+              tabId: mappedTabId,
               parentFolderId: null,
               orderKey: item.orderKey,
               type: item.type,
@@ -512,6 +597,7 @@ export const profileRouter = createTRPCRouter({
               title: item.title,
               url: item.url,
               thumbnailUploadId: item.thumbnailUploadId,
+              fileUploadId: item.fileUploadId,
               data: migrateBlockData(item.type, item.data),
               customStyles: item.customStyles,
               isHidden: item.isHidden,
@@ -527,8 +613,10 @@ export const profileRouter = createTRPCRouter({
           const mappedFolderId = child.parentFolderId
             ? (folderIdMap.get(child.parentFolderId) ?? null)
             : null;
+          const mappedTabId = child.tabId ? (tabIdMap.get(child.tabId) ?? null) : null;
           await tx.insert(blocks).values({
             profileId: created.id,
+            tabId: mappedTabId,
             parentFolderId: mappedFolderId,
             orderKey: child.orderKey,
             type: child.type,
@@ -536,6 +624,7 @@ export const profileRouter = createTRPCRouter({
             title: child.title,
             url: child.url,
             thumbnailUploadId: child.thumbnailUploadId,
+            fileUploadId: child.fileUploadId,
             data: migrateBlockData(child.type, child.data),
             customStyles: child.customStyles,
             isHidden: child.isHidden,

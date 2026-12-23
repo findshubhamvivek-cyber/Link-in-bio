@@ -3,13 +3,14 @@
 import { Check, ImagePlus, RotateCcw, Save } from "lucide-react";
 import { useState, type ChangeEvent } from "react";
 import { Button, Card, Input } from "@/components/ui/primitives";
-import type { ThemePreset } from "@/lib/renderer/presets";
+import type { ShaderPresetOption, ThemePreset } from "@/lib/renderer/presets";
 import type { ThemeConfig } from "@/lib/schemas/bio";
 import type { StudioUploadConfig } from "./types";
 
 interface AppearancePanelProps {
   theme: ThemeConfig;
   presets: ThemePreset[];
+  shaderPresets: ShaderPresetOption[];
   isDirty: boolean;
   isSaving: boolean;
   message: string | null;
@@ -52,6 +53,7 @@ function buildGradient(angle: number, start: string, end: string): string {
 export function AppearancePanel({
   theme,
   presets,
+  shaderPresets,
   isDirty,
   isSaving,
   message,
@@ -92,6 +94,28 @@ export function AppearancePanel({
       onChange({ ...theme, backgroundMode: "gradient", backgroundValue: nextGrad });
       return;
     }
+    if (mode === "split") {
+      const nextColor = HEX_REGEX.test(theme.backgroundValue)
+        ? theme.backgroundValue
+        : theme.borderColor;
+      onChange({
+        ...theme,
+        backgroundMode: "split",
+        backgroundValue: nextColor,
+        splitSecondaryColor: theme.splitSecondaryColor ?? theme.surfaceColor,
+      });
+      return;
+    }
+    if (mode === "animated") {
+      const presetId = (theme.animatedPreset ?? shaderPresets[0]?.id ?? "mesh_gradient") as ThemeConfig["animatedPreset"];
+      onChange({
+        ...theme,
+        backgroundMode: "animated",
+        backgroundValue: presetId ?? "mesh_gradient",
+        animatedPreset: presetId,
+      });
+      return;
+    }
     const nextUrl = theme.backgroundValue.startsWith("http") ? theme.backgroundValue : "";
     onChange({ ...theme, backgroundMode: "image", backgroundValue: nextUrl });
   }
@@ -130,7 +154,9 @@ export function AppearancePanel({
       <Card className="p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold tracking-[-0.02em]">Theme presets</h2>
+            <h2 className="text-lg font-bold tracking-[-0.02em]">
+              Theme presets ({presets.length})
+            </h2>
             <p className="text-sm text-[var(--color-ink-secondary)]">
               Start from a curated visual palette and customize every token below.
             </p>
@@ -167,12 +193,28 @@ export function AppearancePanel({
               preset.theme.backgroundValue === theme.backgroundValue &&
               preset.theme.accentColor === theme.accentColor &&
               preset.theme.headerLayout === theme.headerLayout &&
-              preset.theme.fontPair === theme.fontPair;
+              preset.theme.buttonStyle === theme.buttonStyle;
+
+            const matchedShader =
+              preset.theme.backgroundMode === "animated"
+                ? shaderPresets.find(
+                    (s) =>
+                      s.id === (preset.theme.animatedPreset ?? preset.theme.backgroundValue)
+                  )
+                : null;
 
             const previewStyle =
               preset.theme.backgroundMode === "gradient"
                 ? { backgroundImage: preset.theme.backgroundValue }
-                : { backgroundColor: preset.theme.backgroundValue };
+                : preset.theme.backgroundMode === "split"
+                  ? {
+                      backgroundImage: `linear-gradient(180deg, ${preset.theme.backgroundValue} 0%, ${preset.theme.backgroundValue} 46%, ${preset.theme.splitSecondaryColor ?? preset.theme.surfaceColor} 46%)`,
+                    }
+                  : matchedShader
+                    ? {
+                        backgroundImage: `linear-gradient(135deg, ${matchedShader.stops[0]} 0%, ${matchedShader.stops[2]} 55%, ${matchedShader.stops[3]} 100%)`,
+                      }
+                    : { backgroundColor: preset.theme.backgroundValue };
 
             return (
               <button
@@ -192,7 +234,8 @@ export function AppearancePanel({
                     borderColor: preset.theme.borderColor,
                   }}
                 >
-                  {preset.theme.headerLayout === "banner" ? (
+                  {preset.theme.headerLayout === "banner" ||
+                  preset.theme.headerLayout === "headshot" ? (
                     <span
                       className="absolute inset-x-0 top-0 h-4"
                       style={{ backgroundColor: preset.theme.bannerColor }}
@@ -241,18 +284,20 @@ export function AppearancePanel({
           <p className="text-xs font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]">
             Header layout
           </p>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {(
               [
-                { id: "classic", label: "Classic centered" },
-                { id: "banner", label: "Top cover banner" },
+                { id: "classic", label: "Classic" },
+                { id: "banner", label: "Cover banner" },
+                { id: "business", label: "Business card" },
+                { id: "headshot", label: "Hero headshot" },
               ] as const
             ).map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() => updateField("headerLayout", opt.id)}
-                className={`rounded-[var(--radius-md)] border px-3.5 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
+                className={`rounded-[var(--radius-md)] border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                   theme.headerLayout === opt.id
                     ? "border-[var(--color-ink)] bg-[var(--color-ink)] text-white"
                     : "border-[var(--color-border-strong)] bg-[var(--color-canvas)] hover:bg-[var(--color-surface)]"
@@ -263,10 +308,10 @@ export function AppearancePanel({
             ))}
           </div>
 
-          {theme.headerLayout === "banner" ? (
+          {theme.headerLayout === "banner" || theme.headerLayout === "headshot" ? (
             <div className="mt-3 grid gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5 sm:grid-cols-2">
               <label className="flex items-center justify-between gap-3 text-xs font-medium">
-                <span>Banner color</span>
+                <span>Hero / banner color</span>
                 <span className="inline-flex items-center gap-2">
                   <span className="font-mono text-[11px] text-[var(--color-ink-secondary)]">
                     {theme.bannerColor}
@@ -281,35 +326,37 @@ export function AppearancePanel({
                 </span>
               </label>
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium">Optional banner image URL</span>
-                  {uploadConfig?.configured && onUploadImage ? (
-                    <label className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[var(--color-brand)] hover:underline">
-                      <ImagePlus className="h-3.5 w-3.5" />
-                      <span>{uploadingTarget === "banner" ? "Uploading..." : "Upload"}</span>
-                      <input
-                        type="file"
-                        className="sr-only"
-                        accept={uploadConfig.allowedMimeTypes.join(",")}
-                        disabled={uploadingTarget !== null}
-                        onChange={(e) => handleImageUpload(e, "banner")}
-                      />
-                    </label>
-                  ) : null}
+              {theme.headerLayout === "banner" ? (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium">Optional banner image URL</span>
+                    {uploadConfig?.configured && onUploadImage ? (
+                      <label className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[var(--color-brand)] hover:underline">
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        <span>{uploadingTarget === "banner" ? "Uploading..." : "Upload"}</span>
+                        <input
+                          type="file"
+                          className="sr-only"
+                          accept={uploadConfig.allowedMimeTypes.join(",")}
+                          disabled={uploadingTarget !== null}
+                          onChange={(e) => handleImageUpload(e, "banner")}
+                        />
+                      </label>
+                    ) : null}
+                  </div>
+                  <Input
+                    type="url"
+                    placeholder="https://..."
+                    value={theme.bannerImageUrl ?? ""}
+                    onChange={(e) =>
+                      updateField(
+                        "bannerImageUrl",
+                        e.target.value.trim() ? e.target.value.trim() : undefined
+                      )
+                    }
+                  />
                 </div>
-                <Input
-                  type="url"
-                  placeholder="https://..."
-                  value={theme.bannerImageUrl ?? ""}
-                  onChange={(e) =>
-                    updateField(
-                      "bannerImageUrl",
-                      e.target.value.trim() ? e.target.value.trim() : undefined
-                    )
-                  }
-                />
-              </div>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -318,11 +365,13 @@ export function AppearancePanel({
           <p className="text-xs font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]">
             Background
           </p>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
             {(
               [
                 { id: "solid", label: "Solid" },
                 { id: "gradient", label: "Gradient" },
+                { id: "split", label: "Split" },
+                { id: "animated", label: "Animated" },
                 { id: "image", label: "Image" },
               ] as const
             ).map((mode) => (
@@ -330,7 +379,7 @@ export function AppearancePanel({
                 key={mode.id}
                 type="button"
                 onClick={() => switchBackgroundMode(mode.id)}
-                className={`rounded-[var(--radius-md)] border px-3 py-2 text-sm font-semibold transition-colors cursor-pointer ${
+                className={`rounded-[var(--radius-md)] border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                   theme.backgroundMode === mode.id
                     ? "border-[var(--color-ink)] bg-[var(--color-ink)] text-white"
                     : "border-[var(--color-border-strong)] bg-[var(--color-canvas)] hover:bg-[var(--color-surface)]"
@@ -361,6 +410,74 @@ export function AppearancePanel({
                 />
               </span>
             </label>
+          ) : null}
+
+          {theme.backgroundMode === "split" ? (
+            <div className="mt-2 grid gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5 sm:grid-cols-2">
+              <label className="flex items-center justify-between gap-2 text-xs font-medium">
+                <span>Top horizon color</span>
+                <input
+                  type="color"
+                  aria-label="Split top color"
+                  value={
+                    HEX_REGEX.test(theme.backgroundValue)
+                      ? theme.backgroundValue
+                      : theme.surfaceColor
+                  }
+                  onChange={(e) => updateField("backgroundValue", e.target.value)}
+                  className="h-8 w-10 cursor-pointer rounded border border-[var(--color-border-strong)] bg-transparent p-0.5"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 text-xs font-medium">
+                <span>Lower canvas color</span>
+                <input
+                  type="color"
+                  aria-label="Split lower color"
+                  value={theme.splitSecondaryColor ?? theme.surfaceColor}
+                  onChange={(e) => updateField("splitSecondaryColor", e.target.value)}
+                  className="h-8 w-10 cursor-pointer rounded border border-[var(--color-border-strong)] bg-transparent p-0.5"
+                />
+              </label>
+            </div>
+          ) : null}
+
+          {theme.backgroundMode === "animated" ? (
+            <div className="mt-2 grid gap-2 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5 sm:grid-cols-3">
+              {shaderPresets.map((shader) => {
+                const selected =
+                  (theme.animatedPreset ?? theme.backgroundValue) === shader.id;
+                return (
+                  <button
+                    key={shader.id}
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        ...theme,
+                        backgroundMode: "animated",
+                        backgroundValue: shader.id,
+                        animatedPreset: shader.id as ThemeConfig["animatedPreset"],
+                      })
+                    }
+                    className={`rounded-[var(--radius-md)] border p-2.5 text-left transition-all cursor-pointer ${
+                      selected
+                        ? "border-[var(--color-ink)] bg-[var(--color-canvas)] ring-1 ring-[var(--color-ink)]"
+                        : "border-[var(--color-border)] bg-[var(--color-canvas)]"
+                    }`}
+                  >
+                    <div
+                      className="mb-2 h-8 w-full rounded"
+                      style={{
+                        backgroundImage: `linear-gradient(135deg, ${shader.stops[0]}, ${shader.stops[2]}, ${shader.stops[3]})`,
+                      }}
+                    />
+                    <p className="text-xs font-semibold">{shader.label}</p>
+                    <p className="text-[11px] text-[var(--color-ink-secondary)]">
+                      {shader.description}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
           ) : null}
 
           {theme.backgroundMode === "gradient" ? (
@@ -419,7 +536,7 @@ export function AppearancePanel({
           ) : null}
 
           {theme.backgroundMode === "image" ? (
-            <div className="mt-2 space-y-2 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5">
+            <div className="mt-2 space-y-2.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium">Background image URL</span>
                 {uploadConfig?.configured && onUploadImage ? (
@@ -442,6 +559,19 @@ export function AppearancePanel({
                 value={theme.backgroundValue}
                 onChange={(e) => updateField("backgroundValue", e.target.value)}
               />
+              <label className="flex flex-col gap-1 text-xs font-medium">
+                <span>
+                  Image scrim opacity ({Math.round((theme.imageScrimOpacity ?? 0.35) * 100)}%)
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={0.9}
+                  step={0.05}
+                  value={theme.imageScrimOpacity ?? 0.35}
+                  onChange={(e) => updateField("imageScrimOpacity", Number(e.target.value))}
+                />
+              </label>
               {imageBackgroundInvalid ? (
                 <p className="text-xs text-[var(--color-danger)]">
                   Enter a valid https:// image URL before saving.
@@ -449,26 +579,62 @@ export function AppearancePanel({
               ) : null}
             </div>
           ) : null}
+
+          <div className="grid gap-3 pt-2 sm:grid-cols-2">
+            <label className="flex cursor-pointer items-center justify-between rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs font-medium">
+              <span>Wrap page in elevated sheet</span>
+              <input
+                type="checkbox"
+                checked={Boolean(theme.enableSheet)}
+                onChange={(e) => updateField("enableSheet", e.target.checked)}
+                className="h-4 w-4 accent-[var(--color-brand)]"
+              />
+            </label>
+            <label className="flex items-center justify-between rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs font-medium">
+              <span>Desktop outer canvas</span>
+              <span className="inline-flex items-center gap-2">
+                {theme.desktopBackgroundColor ? (
+                  <button
+                    type="button"
+                    onClick={() => updateField("desktopBackgroundColor", undefined)}
+                    className="text-[11px] text-[var(--color-brand)] hover:underline cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                ) : null}
+                <input
+                  type="color"
+                  aria-label="Desktop background color"
+                  value={theme.desktopBackgroundColor ?? theme.surfaceColor}
+                  onChange={(e) => updateField("desktopBackgroundColor", e.target.value)}
+                  className="h-7 w-9 cursor-pointer rounded border border-[var(--color-border-strong)] bg-transparent p-0.5"
+                />
+              </span>
+            </label>
+          </div>
         </div>
 
-        <div className="grid gap-5 border-t border-[var(--color-border)] pt-5 sm:grid-cols-2">
+        <div className="space-y-4 border-t border-[var(--color-border)] pt-5">
           <div className="space-y-2">
             <p className="text-xs font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]">
               Button style
             </p>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
               {(
                 [
                   { id: "shadow", label: "Shadow" },
                   { id: "outline", label: "Outline" },
                   { id: "flat", label: "Flat" },
+                  { id: "convex", label: "Convex" },
+                  { id: "concave", label: "Concave" },
+                  { id: "frosted_glass", label: "Glass" },
                 ] as const
               ).map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => updateField("buttonStyle", opt.id)}
-                  className={`rounded-[var(--radius-md)] border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`rounded-[var(--radius-md)] border px-2 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                     theme.buttonStyle === opt.id
                       ? "border-[var(--color-ink)] bg-[var(--color-ink)] text-white"
                       : "border-[var(--color-border-strong)] bg-[var(--color-canvas)] hover:bg-[var(--color-surface)]"
@@ -480,32 +646,94 @@ export function AppearancePanel({
             </div>
           </div>
 
-          <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]">
-              Corner radius
-            </p>
-            <div className="grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { id: "md", label: "Crisp" },
-                  { id: "lg", label: "Soft" },
-                  { id: "pill", label: "Pill" },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => updateField("buttonRadius", opt.id)}
-                  className={`rounded-[var(--radius-md)] border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                    theme.buttonRadius === opt.id
-                      ? "border-[var(--color-ink)] bg-[var(--color-ink)] text-white"
-                      : "border-[var(--color-border-strong)] bg-[var(--color-canvas)] hover:bg-[var(--color-surface)]"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]">
+                Corner radius
+              </p>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: "md", label: "Crisp" },
+                    { id: "lg", label: "Soft" },
+                    { id: "pill", label: "Pill" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => updateField("buttonRadius", opt.id)}
+                    className={`rounded-[var(--radius-md)] border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                      theme.buttonRadius === opt.id
+                        ? "border-[var(--color-ink)] bg-[var(--color-ink)] text-white"
+                        : "border-[var(--color-border-strong)] bg-[var(--color-canvas)] hover:bg-[var(--color-surface)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]">
+                Hover / attention effect
+              </p>
+              <div className="grid grid-cols-4 gap-1.5">
+                {(
+                  [
+                    { id: "none", label: "None" },
+                    { id: "lift", label: "Lift" },
+                    { id: "glow", label: "Glow" },
+                    { id: "pulse", label: "Pulse" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => updateField("attentionEffect", opt.id)}
+                    className={`rounded-[var(--radius-md)] border px-2 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                      (theme.attentionEffect ?? "none") === opt.id
+                        ? "border-[var(--color-ink)] bg-[var(--color-ink)] text-white"
+                        : "border-[var(--color-border-strong)] bg-[var(--color-canvas)] hover:bg-[var(--color-surface)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="flex cursor-pointer items-center justify-between rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs font-medium">
+              <span>Solid offset shadow (neo-brutalist)</span>
+              <input
+                type="checkbox"
+                checked={Boolean(theme.buttonHardShadow)}
+                onChange={(e) => updateField("buttonHardShadow", e.target.checked)}
+                className="h-4 w-4 accent-[var(--color-brand)]"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs font-medium">
+              <span>Social row placement</span>
+              <select
+                aria-label="Social row placement"
+                value={theme.socialIconsPosition ?? "inline"}
+                onChange={(e) =>
+                  updateField(
+                    "socialIconsPosition",
+                    e.target.value as ThemeConfig["socialIconsPosition"]
+                  )
+                }
+                className="rounded border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-2 py-1 text-xs"
+              >
+                <option value="inline">In block order</option>
+                <option value="top">Pinned at top</option>
+                <option value="bottom">Pinned at bottom</option>
+              </select>
+            </label>
           </div>
         </div>
 

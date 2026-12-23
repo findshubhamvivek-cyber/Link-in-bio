@@ -25,69 +25,74 @@ import {
   Folder,
   GripVertical,
   ImagePlus,
-  Link2,
-  Minus,
+  Inbox,
   Pencil,
-  Play,
   Plus,
   Save,
-  Share2,
   Trash2,
-  Type,
   X,
 } from "lucide-react";
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import { Button, Card, Input, PillBadge, TextArea } from "@/components/ui/primitives";
 import type { EmbedProviderSpec } from "@/lib/renderer/embeds";
-import type { SocialPlatformOption } from "@/lib/renderer/presets";
 import type {
+  BlockCatalogEntry,
+  LinkLayoutOption,
+  SocialPlatformOption,
+} from "@/lib/renderer/presets";
+import type {
+  AnnounceBlockData,
   BlockType,
+  CountdownBlockData,
   CustomStyles,
   DividerBlockData,
+  FaqBlockData,
+  FileDownloadBlockData,
   FolderBlockData,
+  FormBlockData,
   LinkBlockData,
   LinkLayout,
+  MarqueeBlockData,
   MediaBlockData,
+  QuoteBlockData,
   SocialsBlockData,
+  TestimonialsBlockData,
   TextBlockData,
   ThemeConfig,
+  TimelineBlockData,
+  ResumeBlockData,
+  CalendarBlockData,
 } from "@/lib/schemas/bio";
-import type { StudioBlock, StudioUploadConfig } from "./types";
+import type { StudioBlock, StudioProfileTab, StudioUploadConfig } from "./types";
+import { V1_NEW_BLOCK_TYPES, V1BlockComposer } from "./v1-block-composer";
 
-const LINK_LAYOUT_OPTIONS: Array<{ id: LinkLayout; label: string }> = [
-  { id: "button", label: "Button" },
-  { id: "button_caption", label: "Button + Caption" },
-  { id: "thumbnail_basic", label: "Thumbnail Row" },
-  { id: "thumbnail_highlight", label: "Highlight Card" },
-  { id: "grid_2", label: "2-Col Grid" },
-  { id: "grid_3", label: "3-Col Grid" },
-];
-
-const BLOCK_TYPE_TABS: Array<{ id: BlockType; label: string; icon: typeof Link2 }> = [
-  { id: "LINK", label: "Link", icon: Link2 },
-  { id: "SOCIALS", label: "Socials", icon: Share2 },
-  { id: "TEXT", label: "Text", icon: Type },
-  { id: "DIVIDER", label: "Divider", icon: Minus },
-  { id: "MEDIA", label: "Media", icon: Play },
-  { id: "FOLDER", label: "Folder", icon: Folder },
-];
+const BLOCK_CATEGORIES = [
+  { id: "essentials", label: "Essentials" },
+  { id: "interactive", label: "Interactive" },
+  { id: "showcase", label: "Showcase" },
+  { id: "structure", label: "Structure" },
+] as const;
 
 export interface CreateBlockPayload {
+  tabId?: string | null;
   parentFolderId?: string | null;
   type: BlockType;
   layout?: string;
   title: string;
   url?: string | null;
   thumbnailUploadId?: string | null;
+  fileUploadId?: string | null;
   data: unknown;
 }
 
 export interface UpdateBlockPayload {
   blockId: string;
+  tabId?: string | null;
   title?: string;
   url?: string | null;
   layout?: string;
   thumbnailUploadId?: string | null;
+  fileUploadId?: string | null;
   parentFolderId?: string | null;
   data?: unknown;
   customStyles?: CustomStyles | null;
@@ -97,9 +102,14 @@ export interface UpdateBlockPayload {
 interface BlockEditorPanelProps {
   slug: string;
   blocks: StudioBlock[];
+  tabs: StudioProfileTab[];
+  selectedTabId: string | null;
   activeTheme: ThemeConfig;
+  blockCatalog: BlockCatalogEntry[];
+  linkLayouts: LinkLayoutOption[];
   socialPlatforms: SocialPlatformOption[];
   embedProviders: EmbedProviderSpec[];
+  formSubmissionCounts: Record<string, number>;
   uploadConfig?: StudioUploadConfig;
   isCreating: boolean;
   isUpdating: boolean;
@@ -109,12 +119,18 @@ interface BlockEditorPanelProps {
   onUpdateBlock: (payload: UpdateBlockPayload) => Promise<void>;
   onReorderBlocks: (parentFolderId: string | null, orderedBlockIds: string[]) => Promise<void>;
   onDeleteBlock: (blockId: string) => void;
+  onOpenFormSubmissions: (blockId: string) => void;
   onUploadThumbnail?: (file: File) => Promise<{ uploadId: string; publicUrl: string }>;
+  onUploadPrivateFile?: (
+    file: File
+  ) => Promise<{ uploadId: string; filename: string; size: number; mime: string }>;
 }
 
 interface BlockEditFormProps {
   block: StudioBlock;
   folders: StudioBlock[];
+  tabs: StudioProfileTab[];
+  linkLayouts: LinkLayoutOption[];
   activeTheme: ThemeConfig;
   socialPlatforms: SocialPlatformOption[];
   providerHint: string;
@@ -128,6 +144,8 @@ interface BlockEditFormProps {
 function BlockEditForm({
   block,
   folders,
+  tabs,
+  linkLayouts,
   activeTheme,
   socialPlatforms,
   providerHint,
@@ -140,6 +158,7 @@ function BlockEditForm({
   const [title, setTitle] = useState(block.title);
   const [url, setUrl] = useState(block.url ?? "");
   const [layout, setLayout] = useState(block.layout);
+  const [tabId, setTabId] = useState<string>(block.tabId ?? "");
   const [parentFolderId, setParentFolderId] = useState<string>(block.parentFolderId ?? "");
   const [thumbnailUploadId, setThumbnailUploadId] = useState<string | null>(
     block.thumbnailUploadId
@@ -245,7 +264,7 @@ function BlockEditForm({
     }
 
     const customStyles: CustomStyles | null =
-      enableCustomStyles && (block.type === "LINK" || block.type === "TEXT")
+      enableCustomStyles && block.type !== "DIVIDER" && block.type !== "SOCIALS"
         ? {
             backgroundColor: customBg,
             textColor: customText,
@@ -257,6 +276,7 @@ function BlockEditForm({
     try {
       await onSave({
         blockId: block.id,
+        tabId: tabId || null,
         title: title.trim(),
         url: block.type === "LINK" ? url.trim() : block.url,
         layout: block.type === "LINK" ? layout : block.layout,
@@ -276,6 +296,17 @@ function BlockEditForm({
       onSubmit={handleSubmit}
       className="mt-3 space-y-3 border-t border-[var(--color-border)] pt-3"
     >
+      {V1_NEW_BLOCK_TYPES.has(block.type) ? (
+        <div className="space-y-2">
+          <Input
+            placeholder="Block heading"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={160}
+          />
+        </div>
+      ) : null}
+
       {block.type === "LINK" ? (
         <>
           <div className="grid gap-2.5 sm:grid-cols-2">
@@ -311,11 +342,13 @@ function BlockEditForm({
               onChange={(e) => setLayout(e.target.value)}
               className="h-11 rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-3 text-sm"
             >
-              {LINK_LAYOUT_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
+              {linkLayouts
+                .filter((opt) => opt.group !== "announce")
+                .map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
             </select>
           </div>
           {uploadConfig?.configured && onUploadThumbnail ? (
@@ -503,6 +536,25 @@ function BlockEditForm({
         </div>
       ) : null}
 
+      {tabs.length > 0 ? (
+        <div className="flex items-center gap-2 text-xs">
+          <span className="font-medium text-[var(--color-ink-secondary)]">Tab:</span>
+          <select
+            aria-label="Assigned tab"
+            value={tabId}
+            onChange={(e) => setTabId(e.target.value)}
+            className="h-9 rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-2.5 text-xs"
+          >
+            <option value="">Default tab</option>
+            {tabs.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+
       {block.type !== "FOLDER" && folders.length > 0 ? (
         <div className="flex items-center gap-2 text-xs">
           <span className="font-medium text-[var(--color-ink-secondary)]">Folder:</span>
@@ -521,7 +573,7 @@ function BlockEditForm({
         </div>
       ) : null}
 
-      {block.type === "LINK" || block.type === "TEXT" ? (
+      {block.type !== "DIVIDER" && block.type !== "SOCIALS" ? (
         <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
           <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-semibold">
             <span>Custom block color &amp; corner override</span>
@@ -594,12 +646,56 @@ function BlockEditForm({
   );
 }
 
+function getBlockSubtitlePreview(block: StudioBlock, childCount: number): string {
+  switch (block.type) {
+    case "LINK":
+      return block.url ?? "";
+    case "MEDIA":
+      return (block.data as MediaBlockData).provider;
+    case "DIVIDER":
+      return (block.data as DividerBlockData).label || (block.data as DividerBlockData).style;
+    case "FOLDER":
+      return `${childCount} item${childCount === 1 ? "" : "s"}`;
+    case "SOCIALS":
+      return `${(block.data as SocialsBlockData).items.length} links`;
+    case "TEXT":
+      return (block.data as TextBlockData).body.slice(0, 64);
+    case "FORM":
+      return `${(block.data as FormBlockData).fields.length} fields`;
+    case "COUNTDOWN":
+      return (block.data as CountdownBlockData).targetIso.slice(0, 16).replace("T", " ");
+    case "FILE_DOWNLOAD":
+      return block.fileMeta?.filename || (block.data as FileDownloadBlockData).fileName || "No file attached yet";
+    case "ANNOUNCE":
+      return (block.data as AnnounceBlockData).body.slice(0, 64);
+    case "FAQ":
+      return `${(block.data as FaqBlockData).items.length} questions`;
+    case "TESTIMONIALS":
+      return `${(block.data as TestimonialsBlockData).items.length} testimonials`;
+    case "TIMELINE":
+      return `${(block.data as TimelineBlockData).items.length} milestones`;
+    case "RESUME":
+      return `${(block.data as ResumeBlockData).items.length} entries`;
+    case "CALENDAR":
+      return `${(block.data as CalendarBlockData).items.length} dates`;
+    case "QUOTE":
+      return (block.data as QuoteBlockData).text.slice(0, 64);
+    case "MARQUEE":
+      return `${(block.data as MarqueeBlockData).items.length} phrases`;
+    default:
+      return "";
+  }
+}
+
 interface SortableBlockRowProps {
   block: StudioBlock;
   index: number;
   total: number;
   childBlocks: StudioBlock[];
   allFolders: StudioBlock[];
+  tabs: StudioProfileTab[];
+  linkLayouts: LinkLayoutOption[];
+  formSubmissionCount: number;
   isEditing: boolean;
   editingBlockId: string | null;
   activeTheme: ThemeConfig;
@@ -613,6 +709,7 @@ interface SortableBlockRowProps {
   onToggleHidden: (block: StudioBlock) => void;
   onSaveEdit: (payload: UpdateBlockPayload) => Promise<void>;
   onDelete: (blockId: string) => void;
+  onOpenFormSubmissions: (blockId: string) => void;
   onReorderChildren: (folderId: string, orderedIds: string[]) => Promise<void>;
   onQuickAddChild: (folderId: string) => void;
   onUploadThumbnail?: (file: File) => Promise<{ uploadId: string; publicUrl: string }>;
@@ -624,6 +721,9 @@ function SortableBlockRow({
   total,
   childBlocks,
   allFolders,
+  tabs,
+  linkLayouts,
+  formSubmissionCount,
   isEditing,
   editingBlockId,
   activeTheme,
@@ -637,6 +737,7 @@ function SortableBlockRow({
   onToggleHidden,
   onSaveEdit,
   onDelete,
+  onOpenFormSubmissions,
   onReorderChildren,
   onQuickAddChild,
   onUploadThumbnail,
@@ -650,23 +751,15 @@ function SortableBlockRow({
     opacity: isDragging ? 0.65 : 1,
   };
 
-  const subtitlePreview =
-    block.type === "LINK"
-      ? block.url
-      : block.type === "MEDIA"
-        ? (block.data as MediaBlockData).provider
-        : block.type === "DIVIDER"
-          ? (block.data as DividerBlockData).label || (block.data as DividerBlockData).style
-          : block.type === "FOLDER"
-            ? `${childBlocks.length} item${childBlocks.length === 1 ? "" : "s"}`
-            : block.type === "SOCIALS"
-              ? `${(block.data as SocialsBlockData).items.length} links`
-              : (block.data as TextBlockData).body.slice(0, 64);
+  const subtitlePreview = getBlockSubtitlePreview(block, childBlocks.length);
 
   const layoutLabel =
     block.type === "LINK"
-      ? LINK_LAYOUT_OPTIONS.find((opt) => opt.id === block.layout)?.label ?? block.layout
+      ? linkLayouts.find((opt) => opt.id === block.layout)?.label ?? block.layout
       : null;
+  const tabLabel = block.tabId
+    ? tabs.find((t) => t.id === block.tabId)?.label ?? null
+    : null;
 
   return (
     <div
@@ -689,17 +782,18 @@ function SortableBlockRow({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
               <PillBadge tone={block.type === "FOLDER" ? "brand" : "neutral"}>
-                {block.type}
+                {block.type.replace("_", " ")}
               </PillBadge>
               {layoutLabel ? (
                 <span className="text-[11px] font-medium text-[var(--color-ink-secondary)]">
                   {layoutLabel}
                 </span>
               ) : null}
+              {tabLabel ? <PillBadge tone="neutral">{tabLabel}</PillBadge> : null}
               {block.isHidden ? <PillBadge tone="warning">Hidden</PillBadge> : null}
             </div>
             <p className="mt-1 truncate text-sm font-semibold">
-              {block.title || (block.type === "DIVIDER" ? "Divider" : block.type)}
+              {block.title || (block.type === "DIVIDER" ? "Divider" : block.type.replace("_", " "))}
             </p>
             {subtitlePreview ? (
               <p className="truncate text-xs text-[var(--color-ink-secondary)]">
@@ -710,6 +804,16 @@ function SortableBlockRow({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {block.type === "FORM" ? (
+            <button
+              type="button"
+              onClick={() => onOpenFormSubmissions(block.id)}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2.5 py-1 text-[11px] font-semibold hover:bg-[var(--color-surface-hover)] cursor-pointer"
+            >
+              <Inbox className="h-3 w-3 text-[var(--color-brand)]" />
+              {formSubmissionCount}
+            </button>
+          ) : null}
           <button
             type="button"
             aria-label="Move block up"
@@ -750,7 +854,7 @@ function SortableBlockRow({
           </button>
           <button
             type="button"
-            aria-label="Delete block"
+            aria-label="Move block to trash"
             disabled={isDeleting}
             onClick={() => onDelete(block.id)}
             className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--color-danger)] hover:bg-[var(--color-danger-tint)] cursor-pointer"
@@ -765,6 +869,8 @@ function SortableBlockRow({
           key={block.id}
           block={block}
           folders={allFolders}
+          tabs={tabs}
+          linkLayouts={linkLayouts}
           activeTheme={activeTheme}
           socialPlatforms={socialPlatforms}
           providerHint={providerHint}
@@ -869,6 +975,8 @@ function SortableBlockRow({
                         key={child.id}
                         block={child}
                         folders={allFolders}
+                        tabs={tabs}
+                        linkLayouts={linkLayouts}
                         activeTheme={activeTheme}
                         socialPlatforms={socialPlatforms}
                         providerHint={providerHint}
@@ -893,9 +1001,14 @@ function SortableBlockRow({
 export function BlockEditorPanel({
   slug,
   blocks,
+  tabs,
+  selectedTabId,
   activeTheme,
+  blockCatalog,
+  linkLayouts,
   socialPlatforms,
   embedProviders,
+  formSubmissionCounts,
   uploadConfig,
   isCreating,
   isUpdating,
@@ -905,8 +1018,13 @@ export function BlockEditorPanel({
   onUpdateBlock,
   onReorderBlocks,
   onDeleteBlock,
+  onOpenFormSubmissions,
   onUploadThumbnail,
+  onUploadPrivateFile,
 }: BlockEditorPanelProps) {
+  const [selectedCategory, setSelectedCategory] = useState<
+    "essentials" | "interactive" | "showcase" | "structure"
+  >("essentials");
   const [blockType, setBlockType] = useState<BlockType>("LINK");
   const [targetFolderId, setTargetFolderId] = useState<string>("");
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
@@ -937,13 +1055,22 @@ export function BlockEditorPanel({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
 
-  const folders = blocks.filter((b) => b.type === "FOLDER");
+  const defaultTabId = tabs.find((t) => t.isDefault)?.id ?? tabs[0]?.id ?? null;
+  const visibleBlocks = selectedTabId
+    ? blocks.filter((b) =>
+        selectedTabId === defaultTabId
+          ? !b.tabId || b.tabId === selectedTabId
+          : b.tabId === selectedTabId
+      )
+    : blocks;
+
+  const folders = visibleBlocks.filter((b) => b.type === "FOLDER");
   const folderIdSet = new Set(folders.map((f) => f.id));
-  const topLevelBlocks = blocks.filter(
+  const topLevelBlocks = visibleBlocks.filter(
     (b) => !b.parentFolderId || !folderIdSet.has(b.parentFolderId) || b.type === "FOLDER"
   );
   const childrenByFolder = new Map<string, StudioBlock[]>();
-  for (const block of blocks) {
+  for (const block of visibleBlocks) {
     if (block.parentFolderId && folderIdSet.has(block.parentFolderId) && block.type !== "FOLDER") {
       const list = childrenByFolder.get(block.parentFolderId) ?? [];
       list.push(block);
@@ -978,6 +1105,7 @@ export function BlockEditorPanel({
     let payload: CreateBlockPayload;
     if (blockType === "LINK") {
       payload = {
+        tabId: selectedTabId,
         parentFolderId,
         type: "LINK",
         layout: linkLayout,
@@ -1000,6 +1128,7 @@ export function BlockEditorPanel({
         return;
       }
       payload = {
+        tabId: selectedTabId,
         parentFolderId,
         type: "SOCIALS",
         title: title.trim() || "Socials",
@@ -1007,6 +1136,7 @@ export function BlockEditorPanel({
       };
     } else if (blockType === "TEXT") {
       payload = {
+        tabId: selectedTabId,
         parentFolderId,
         type: "TEXT",
         title: title.trim(),
@@ -1014,6 +1144,7 @@ export function BlockEditorPanel({
       };
     } else if (blockType === "DIVIDER") {
       payload = {
+        tabId: selectedTabId,
         parentFolderId,
         type: "DIVIDER",
         title: dividerLabel.trim() || (dividerStyle === "space" ? "Spacer" : "Divider"),
@@ -1025,6 +1156,7 @@ export function BlockEditorPanel({
       };
     } else if (blockType === "MEDIA") {
       payload = {
+        tabId: selectedTabId,
         parentFolderId,
         type: "MEDIA",
         title: title.trim(),
@@ -1032,6 +1164,7 @@ export function BlockEditorPanel({
       };
     } else {
       payload = {
+        tabId: selectedTabId,
         parentFolderId: null,
         type: "FOLDER",
         title: title.trim() || "Collection",
@@ -1085,6 +1218,12 @@ export function BlockEditorPanel({
   }
 
   const providerHint = embedProviders.map((p) => p.label).join(", ");
+  const availableBlocks = blockCatalog.filter((entry) => entry.available);
+  const categoryBlocks = availableBlocks.filter(
+    (entry) => entry.category === selectedCategory
+  );
+  const selectedBlockEntry = availableBlocks.find((entry) => entry.type === blockType);
+  const linkCardLayouts = linkLayouts.filter((opt) => opt.group !== "announce");
 
   return (
     <div className="space-y-6">
@@ -1092,31 +1231,70 @@ export function BlockEditorPanel({
         <div>
           <h2 className="text-lg font-bold tracking-[-0.02em]">Add block to @{slug}</h2>
           <p className="text-sm text-[var(--color-ink-secondary)]">
-            Choose from 6 block types. Outbound links and media embeds are validated automatically.
+            Choose from {availableBlocks.length} creator block types. Outbound links and embeds are
+            validated automatically.
           </p>
         </div>
 
-        <div className="mt-4 flex flex-wrap gap-2">
-          {BLOCK_TYPE_TABS.map(({ id, label, icon: Icon }) => (
+        <div className="mt-4 flex flex-wrap gap-1.5 border-b border-[var(--color-border)] pb-3">
+          {BLOCK_CATEGORIES.map((cat) => (
             <button
-              key={id}
+              key={cat.id}
               type="button"
               onClick={() => {
-                setBlockType(id);
+                setSelectedCategory(cat.id);
+                const firstInCat = availableBlocks.find((b) => b.category === cat.id);
+                if (firstInCat) setBlockType(firstInCat.type);
                 setComposerLocalError(null);
               }}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                blockType === id
-                  ? "border-[var(--color-brand)] bg-[var(--color-brand-tint)] text-[var(--color-brand-active)]"
-                  : "border-[var(--color-border-strong)] bg-[var(--color-canvas)] text-[var(--color-ink)] hover:bg-[var(--color-surface)]"
+              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                selectedCategory === cat.id
+                  ? "bg-[var(--color-ink)] text-white"
+                  : "bg-[var(--color-surface)] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink)]"
               }`}
             >
-              <Icon className="h-3.5 w-3.5" />
-              {label}
+              {cat.label}
             </button>
           ))}
         </div>
 
+        <div className="mt-3 flex flex-wrap gap-2">
+          {categoryBlocks.map((entry) => (
+            <button
+              key={entry.type}
+              type="button"
+              onClick={() => {
+                setBlockType(entry.type);
+                setComposerLocalError(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                blockType === entry.type
+                  ? "border-[var(--color-brand)] bg-[var(--color-brand-tint)] text-[var(--color-brand-active)]"
+                  : "border-[var(--color-border-strong)] bg-[var(--color-canvas)] text-[var(--color-ink)] hover:bg-[var(--color-surface)]"
+              }`}
+            >
+              {entry.label}
+            </button>
+          ))}
+        </div>
+
+        {selectedBlockEntry ? (
+          <p className="mt-2.5 text-xs text-[var(--color-ink-secondary)]">
+            {selectedBlockEntry.description}
+          </p>
+        ) : null}
+
+        {V1_NEW_BLOCK_TYPES.has(blockType) ? (
+          <V1BlockComposer
+            key={blockType}
+            blockType={blockType}
+            tabId={selectedTabId}
+            uploadConfig={uploadConfig}
+            isCreating={isCreating}
+            onSubmit={onCreateBlock}
+            onUploadPrivateFile={onUploadPrivateFile}
+          />
+        ) : (
         <form onSubmit={handleAddBlock} className="mt-4 space-y-3">
           {blockType === "LINK" ? (
             <>
@@ -1153,7 +1331,7 @@ export function BlockEditorPanel({
                   onChange={(e) => setLinkLayout(e.target.value as LinkLayout)}
                   className="h-11 rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-3 text-sm"
                 >
-                  {LINK_LAYOUT_OPTIONS.map((opt) => (
+                  {linkCardLayouts.map((opt) => (
                     <option key={opt.id} value={opt.id}>
                       Layout: {opt.label}
                     </option>
@@ -1394,16 +1572,17 @@ export function BlockEditorPanel({
             {isCreating ? "Adding..." : `Add ${blockType.toLowerCase()} block`}
           </Button>
         </form>
+        )}
       </Card>
 
       <Card className="p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-bold tracking-[-0.02em]">
-              Published order ({blocks.length})
+              Published order ({visibleBlocks.length})
             </h3>
             <p className="text-xs text-[var(--color-ink-secondary)]">
-              Drag the grip handle or use arrows to reorder. Consecutive 2-col or 3-col grid links
+              Drag the grip handle or use arrows to reorder. Consecutive grid or carousel links
               group automatically.
             </p>
           </div>
@@ -1412,7 +1591,7 @@ export function BlockEditorPanel({
         <div className="mt-4 space-y-2.5">
           {topLevelBlocks.length === 0 ? (
             <p className="rounded-[var(--radius-md)] border border-dashed border-[var(--color-border-strong)] p-5 text-center text-sm text-[var(--color-ink-secondary)]">
-              No blocks yet. Add your first link, folder, or media embed above.
+              No blocks in this view yet. Pick any block type above to add content.
             </p>
           ) : (
             <DndContext
@@ -1433,6 +1612,9 @@ export function BlockEditorPanel({
                       total={topLevelBlocks.length}
                       childBlocks={childrenByFolder.get(block.id) ?? []}
                       allFolders={folders}
+                      tabs={tabs}
+                      linkLayouts={linkLayouts}
+                      formSubmissionCount={formSubmissionCounts[block.id] ?? 0}
                       isEditing={editingBlockId === block.id}
                       editingBlockId={editingBlockId}
                       activeTheme={activeTheme}
@@ -1448,11 +1630,13 @@ export function BlockEditorPanel({
                       }
                       onSaveEdit={onUpdateBlock}
                       onDelete={onDeleteBlock}
+                      onOpenFormSubmissions={onOpenFormSubmissions}
                       onReorderChildren={(folderId, orderedIds) =>
                         onReorderBlocks(folderId, orderedIds)
                       }
                       onQuickAddChild={(folderId) => {
                         setTargetFolderId(folderId);
+                        setSelectedCategory("essentials");
                         setBlockType("LINK");
                       }}
                       onUploadThumbnail={onUploadThumbnail}

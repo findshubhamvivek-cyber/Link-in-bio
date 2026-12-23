@@ -9,7 +9,12 @@ import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { getAuth } from "@/lib/auth";
 import { getEmbedProviders } from "@/lib/renderer/embeds";
-import { getSocialPlatformOptions, getThemePresets } from "@/lib/renderer/presets";
+import {
+  getBlockCatalog,
+  getShaderPresets,
+  getSocialPlatformOptions,
+  getThemePresets,
+} from "@/lib/renderer/presets";
 
 export const metadata: Metadata = {
   title: "Studio",
@@ -58,6 +63,8 @@ export default async function DashboardPage({
   const initialTab: StudioTab =
     rawTab && VALID_TABS.has(rawTab as StudioTab) ? (rawTab as StudioTab) : "content";
 
+  const catalog = getBlockCatalog();
+
   return (
     <WorkspaceStudio
       user={dbUser}
@@ -67,7 +74,11 @@ export default async function DashboardPage({
       liteMaxLinks={env.LITE_MAX_LINKS}
       slugMinLength={env.SLUG_MIN_LENGTH}
       couponPrefix={env.COUPON_CODE_PREFIX}
+      maxTabsPerProfile={env.MAX_TABS_PER_PROFILE}
       themePresets={getThemePresets()}
+      shaderPresets={getShaderPresets()}
+      blockCatalog={catalog.blocks}
+      linkLayouts={catalog.linkLayouts}
       socialPlatforms={getSocialPlatformOptions()}
       embedProviders={getEmbedProviders()}
     />

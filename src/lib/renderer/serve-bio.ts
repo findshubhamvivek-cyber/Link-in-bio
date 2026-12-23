@@ -1,12 +1,19 @@
-import { and, asc, eq, gt, inArray } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull } from "drizzle-orm";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
-import { blocks, profiles, slugRedirects, uploads, workspaces } from "@/db/schema";
+import {
+  blocks,
+  profiles,
+  profileTabs,
+  slugRedirects,
+  uploads,
+  workspaces,
+} from "@/db/schema";
 import { getAllowedFrameOrigins } from "@/lib/renderer/embeds";
 import { renderPublicBioHtml, renderUnavailableHtml } from "@/lib/renderer/html";
 import { getPixelCspOrigins } from "@/lib/renderer/pixels";
 import { buildProfileViewModel } from "@/lib/renderer/view-model";
-import { migrateBlockData, migrateTheme } from "@/lib/schemas/bio";
+import { migrateBlockData, migrateTheme, migrateVcardConfig } from "@/lib/schemas/bio";
 import { isWorkspaceFullAccess } from "@/server/trpc/routers/workspace";
 
 function buildPublicCsp(options: {
@@ -52,15 +59,27 @@ export function isRscRequest(request?: Request): boolean {
   }
 }
 
+function extractRequestedTabSlug(request?: Request): string | null {
+  if (!request) return null;
+  try {
+    const url = new URL(request.url);
+    const raw = url.searchParams.get("tab")?.trim().toLowerCase();
+    return raw && raw.length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function renderBioResponseForSlug(
   rawSlug: string,
-  options: { db?: Database; now?: Date; request?: Request } = {}
+  options: { db?: Database; now?: Date; request?: Request; activeTabSlug?: string | null } = {}
 ): Promise<Response> {
   const env = getEnv();
   const db = options.db ?? getDb();
   const now = options.now ?? new Date();
   const slug = rawSlug.trim().toLowerCase();
   const rscBypass = isRscRequest(options.request);
+  const requestedTabSlug = options.activeTabSlug ?? extractRequestedTabSlug(options.request);
 
   // 1. Check active slug redirects first
   const [redirectRow] = await db
@@ -73,9 +92,10 @@ export async function renderBioResponseForSlug(
     .limit(1);
 
   if (redirectRow && redirectRow.targetSlug.toLowerCase() !== slug) {
+    const tabSuffix = requestedTabSlug ? `/${encodeURIComponent(requestedTabSlug)}` : "";
     const targetUrl = `${env.PUBLIC_URL.replace(/\/$/, "")}/${encodeURIComponent(
       redirectRow.targetSlug
-    )}`;
+    )}${tabSuffix}`;
     return new Response(null, {
       status: 301,
       headers: {
@@ -149,37 +169,88 @@ export async function renderBioResponseForSlug(
 
   // 3 & 4. Single entitlement rule: Full vs Lite
   const mode = isWorkspaceFullAccess(workspace, now) ? "FULL" : "LITE";
+  const allowDirectTabUrls = mode === "FULL" && workspace.plan === "PRO";
 
-  const profileBlocks = await db
-    .select()
-    .from(blocks)
-    .where(and(eq(blocks.profileId, profile.id), eq(blocks.isHidden, false)))
-    .orderBy(asc(blocks.orderKey), asc(blocks.createdAt));
+  const [profileBlocks, tabRows] = await Promise.all([
+    db
+      .select()
+      .from(blocks)
+      .where(
+        and(
+          eq(blocks.profileId, profile.id),
+          eq(blocks.isHidden, false),
+          isNull(blocks.deletedAt)
+        )
+      )
+      .orderBy(asc(blocks.orderKey), asc(blocks.createdAt)),
+    db
+      .select()
+      .from(profileTabs)
+      .where(and(eq(profileTabs.profileId, profile.id), eq(profileTabs.isVisible, true)))
+      .orderBy(asc(profileTabs.orderKey), asc(profileTabs.createdAt)),
+  ]);
 
-  // Batch resolve block thumbnails in 1 query (no N+1)
-  const thumbIds = Array.from(
+  // If a direct tab slug was requested via /<slug>/<tabSlug>, validate it cleanly
+  if (requestedTabSlug) {
+    const matchedTab = tabRows.find(
+      (t) => t.slug.toLowerCase() === requestedTabSlug
+    );
+    if (!allowDirectTabUrls || !matchedTab) {
+      return new Response("Not found", {
+        status: 404,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": rscBypass
+            ? "private, no-store"
+            : `public, s-maxage=${env.PUBLIC_NOT_FOUND_CACHE_SECONDS}`,
+          "Cache-Tag": cacheTags,
+        },
+      });
+    }
+  }
+
+  // Batch resolve block thumbnails and private file metadata in 1 query (no N+1)
+  const uploadIds = Array.from(
     new Set(
       profileBlocks
-        .map((b) => b.thumbnailUploadId)
+        .flatMap((b) => [b.thumbnailUploadId, b.fileUploadId])
         .filter((id): id is string => Boolean(id))
     )
   );
   const thumbUrlById = new Map<string, string>();
-  if (thumbIds.length > 0) {
-    const thumbRows = await db
-      .select({ id: uploads.id, publicUrl: uploads.publicUrl, variants: uploads.variants })
+  const fileMetaById = new Map<string, { filename: string; size: number; mime: string }>();
+  if (uploadIds.length > 0) {
+    const uploadRows = await db
+      .select({
+        id: uploads.id,
+        publicUrl: uploads.publicUrl,
+        variants: uploads.variants,
+        isPrivate: uploads.isPrivate,
+        originalFilename: uploads.originalFilename,
+        size: uploads.size,
+        mime: uploads.mime,
+      })
       .from(uploads)
-      .where(inArray(uploads.id, thumbIds));
-    for (const row of thumbRows) {
-      thumbUrlById.set(
-        row.id,
-        row.variants?.md?.publicUrl ?? row.variants?.sm?.publicUrl ?? row.publicUrl
-      );
+      .where(inArray(uploads.id, uploadIds));
+    for (const row of uploadRows) {
+      if (row.isPrivate) {
+        fileMetaById.set(row.id, {
+          filename: row.originalFilename ?? "download",
+          size: row.size,
+          mime: row.mime,
+        });
+      } else {
+        thumbUrlById.set(
+          row.id,
+          row.variants?.md?.publicUrl ?? row.variants?.sm?.publicUrl ?? row.publicUrl
+        );
+      }
     }
   }
 
   const avatarUrl =
     avatar?.variants?.sm?.publicUrl ?? avatar?.publicUrl ?? null;
+  const vcardConfig = migrateVcardConfig(profile.vcardConfig);
 
   const renderInput = {
     profile: {
@@ -192,15 +263,28 @@ export async function renderBioResponseForSlug(
       liteLinkIds: profile.liteLinkIds,
       showShareButton: profile.settings.showShareButton,
       showReportLink: profile.settings.showReportLink,
+      vcardEnabled: vcardConfig.enabled,
     },
+    tabs: tabRows.map((t) => ({
+      id: t.id,
+      slug: t.slug,
+      label: t.label,
+      isDefault: t.isDefault,
+      isVisible: t.isVisible,
+    })),
+    activeTabSlug: requestedTabSlug,
+    allowDirectTabUrls,
     blocks: profileBlocks.map((b) => ({
       id: b.id,
+      tabId: b.tabId,
       parentFolderId: b.parentFolderId,
       type: b.type,
       layout: b.layout,
       title: b.title,
       url: b.url,
       thumbnailUrl: b.thumbnailUploadId ? (thumbUrlById.get(b.thumbnailUploadId) ?? null) : null,
+      fileUploadId: b.fileUploadId,
+      fileMeta: b.fileUploadId ? (fileMetaById.get(b.fileUploadId) ?? null) : null,
       data: migrateBlockData(b.type, b.data),
       customStyles: b.customStyles,
       isHidden: b.isHidden,

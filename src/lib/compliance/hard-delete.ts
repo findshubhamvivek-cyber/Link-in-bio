@@ -4,7 +4,9 @@ import { getDb, type Database } from "@/db";
 import {
   analyticsHourlyRollups,
   blocks,
+  formSubmissions,
   profiles,
+  profileTabs,
   promoGrants,
   sessions,
   uploads,
@@ -12,9 +14,11 @@ import {
   workspaces,
 } from "@/db/schema";
 import { markWorkspaceProfilesDirty } from "@/lib/billing/plans";
+import { escapeFormulaSafeCsvCell } from "@/lib/forms/csv";
 import { logger } from "@/lib/logger";
 import {
   createR2StorageAdapter,
+  isPrivateFileStorageConfigured,
   isStorageConfigured,
   type ObjectStorageAdapter,
 } from "@/lib/storage/s3";
@@ -22,11 +26,7 @@ import {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function escapeCsvCell(value: string | number | boolean | null | undefined): string {
-  const raw = value === null || value === undefined ? "" : String(value);
-  if (raw.includes(",") || raw.includes('"') || raw.includes("\n") || raw.includes("\r")) {
-    return `"${raw.replaceAll('"', '""')}"`;
-  }
-  return raw;
+  return escapeFormulaSafeCsvCell(value);
 }
 
 export interface ExportedAccountBundle {
@@ -57,22 +57,44 @@ export interface ExportedAccountBundle {
     theme: unknown;
     seo: unknown;
     settings: unknown;
+    vcardConfig: unknown;
     trackingPixels: unknown;
     liteLinkIds: string[];
+    tabs: Array<{
+      id: string;
+      slug: string;
+      label: string;
+      orderKey: string;
+      isDefault: boolean;
+      isVisible: boolean;
+    }>;
     blocks: Array<{
       id: string;
+      tabId: string | null;
       type: string;
       layout: string;
       title: string;
       url: string | null;
       isHidden: boolean;
+      deletedAt: string | null;
       orderKey: string;
       data: unknown;
     }>;
   }>;
+  formSubmissions: Array<{
+    id: string;
+    profileId: string;
+    blockId: string;
+    email: string | null;
+    answers: Record<string, string>;
+    sourceType: string;
+    createdAt: string;
+  }>;
   uploads: Array<{
     id: string;
     publicUrl: string;
+    isPrivate: boolean;
+    originalFilename: string | null;
     mime: string;
     size: number;
     status: string;
@@ -142,6 +164,23 @@ export async function exportUserAccountData(
           .orderBy(asc(blocks.orderKey), asc(blocks.createdAt))
       : [];
 
+  const tabRows =
+    profileIds.length > 0
+      ? await db
+          .select()
+          .from(profileTabs)
+          .where(inArray(profileTabs.profileId, profileIds))
+          .orderBy(asc(profileTabs.orderKey), asc(profileTabs.createdAt))
+      : [];
+
+  const submissionRows = workspaceRow
+    ? await db
+        .select()
+        .from(formSubmissions)
+        .where(eq(formSubmissions.workspaceId, workspaceRow.id))
+        .orderBy(asc(formSubmissions.createdAt))
+    : [];
+
   const uploadRows = workspaceRow
     ? await db
         .select()
@@ -174,6 +213,13 @@ export async function exportUserAccountData(
     blocksByProfile.set(b.profileId, list);
   }
 
+  const tabsByProfile = new Map<string, typeof tabRows>();
+  for (const t of tabRows) {
+    const list = tabsByProfile.get(t.profileId) ?? [];
+    list.push(t);
+    tabsByProfile.set(t.profileId, list);
+  }
+
   const bundle: ExportedAccountBundle = {
     exportedAt: new Date().toISOString(),
     user: {
@@ -204,22 +250,44 @@ export async function exportUserAccountData(
       theme: p.theme,
       seo: p.seo,
       settings: p.settings,
+      vcardConfig: p.vcardConfig,
       trackingPixels: p.trackingPixels,
       liteLinkIds: p.liteLinkIds,
+      tabs: (tabsByProfile.get(p.id) ?? []).map((t) => ({
+        id: t.id,
+        slug: t.slug,
+        label: t.label,
+        orderKey: t.orderKey,
+        isDefault: t.isDefault,
+        isVisible: t.isVisible,
+      })),
       blocks: (blocksByProfile.get(p.id) ?? []).map((b) => ({
         id: b.id,
+        tabId: b.tabId,
         type: b.type,
         layout: b.layout,
         title: b.title,
         url: b.url,
         isHidden: b.isHidden,
+        deletedAt: b.deletedAt ? b.deletedAt.toISOString() : null,
         orderKey: b.orderKey,
         data: b.data,
       })),
     })),
+    formSubmissions: submissionRows.map((s) => ({
+      id: s.id,
+      profileId: s.profileId,
+      blockId: s.blockId,
+      email: s.email,
+      answers: s.answers,
+      sourceType: s.sourceType,
+      createdAt: s.createdAt.toISOString(),
+    })),
     uploads: uploadRows.map((u) => ({
       id: u.id,
       publicUrl: u.publicUrl,
+      isPrivate: u.isPrivate,
+      originalFilename: u.originalFilename,
       mime: u.mime,
       size: u.size,
       status: u.status,
@@ -243,13 +311,14 @@ export async function exportUserAccountData(
     })),
   };
 
-  // Build flat CSV export of profiles and blocks for easy spreadsheet import
+  // Build flat CSV export of profiles and active blocks for easy spreadsheet import
   const csvLines: string[] = [
     ["profile_slug", "profile_name", "block_type", "block_layout", "block_title", "block_url", "is_hidden"].join(","),
   ];
 
   for (const p of bundle.profiles) {
-    if (p.blocks.length === 0) {
+    const activeBlocks = p.blocks.filter((b) => !b.deletedAt);
+    if (activeBlocks.length === 0) {
       csvLines.push(
         [
           escapeCsvCell(p.slug),
@@ -263,7 +332,7 @@ export async function exportUserAccountData(
       );
       continue;
     }
-    for (const b of p.blocks) {
+    for (const b of activeBlocks) {
       csvLines.push(
         [
           escapeCsvCell(p.slug),
@@ -330,7 +399,7 @@ export async function softDeleteUserAccount(
 
 /**
  * Daily worker job: permanently deletes accounts whose soft-delete grace period has elapsed,
- * removing all associated Cloudflare R2 upload objects (original + variants) first.
+ * removing all associated Cloudflare R2 upload objects (public + private) first.
  */
 export async function purgeExpiredDeletedAccounts(
   options: {
@@ -338,6 +407,7 @@ export async function purgeExpiredDeletedAccounts(
     now?: Date;
     graceDays?: number;
     storage?: ObjectStorageAdapter | null;
+    privateStorage?: ObjectStorageAdapter | null;
   } = {}
 ): Promise<{ purgedUsers: number; deletedStorageObjects: number; storageErrors: number }> {
   const env = getEnv();
@@ -369,6 +439,13 @@ export async function purgeExpiredDeletedAccounts(
         ? createR2StorageAdapter()
         : null;
 
+  const privateStorage =
+    options.privateStorage !== undefined
+      ? options.privateStorage
+      : env.S3_PRIVATE_BUCKET && isPrivateFileStorageConfigured()
+        ? createR2StorageAdapter(undefined, env.S3_PRIVATE_BUCKET)
+        : storage;
+
   let purgedUsers = 0;
   let deletedStorageObjects = 0;
   let storageErrors = 0;
@@ -381,32 +458,58 @@ export async function purgeExpiredDeletedAccounts(
 
     const workspaceIds = ownedWorkspaces.map((w) => w.id);
 
-    if (workspaceIds.length > 0 && storage) {
+    if (workspaceIds.length > 0 && (storage || privateStorage)) {
       const uploadRows = await db
-        .select({ r2Key: uploads.r2Key, variants: uploads.variants })
+        .select({
+          r2Key: uploads.r2Key,
+          variants: uploads.variants,
+          isPrivate: uploads.isPrivate,
+        })
         .from(uploads)
         .where(inArray(uploads.workspaceId, workspaceIds));
 
-      const keysToDelete = new Set<string>();
+      const publicKeys = new Set<string>();
+      const privateKeys = new Set<string>();
       for (const up of uploadRows) {
-        if (up.r2Key) keysToDelete.add(up.r2Key);
-        if (up.variants && typeof up.variants === "object") {
-          for (const variant of Object.values(up.variants)) {
-            if (variant?.r2Key) keysToDelete.add(variant.r2Key);
+        if (up.isPrivate) {
+          if (up.r2Key) privateKeys.add(up.r2Key);
+        } else {
+          if (up.r2Key) publicKeys.add(up.r2Key);
+          if (up.variants && typeof up.variants === "object") {
+            for (const variant of Object.values(up.variants)) {
+              if (variant?.r2Key) publicKeys.add(variant.r2Key);
+            }
           }
         }
       }
 
-      for (const key of keysToDelete) {
-        try {
-          await storage.deleteObject(key);
-          deletedStorageObjects += 1;
-        } catch (error) {
-          storageErrors += 1;
-          logger.error(
-            { err: error, key, userId: u.id },
-            "Failed to delete R2 object during account hard-delete"
-          );
+      if (storage) {
+        for (const key of publicKeys) {
+          try {
+            await storage.deleteObject(key);
+            deletedStorageObjects += 1;
+          } catch (error) {
+            storageErrors += 1;
+            logger.error(
+              { err: error, key, userId: u.id },
+              "Failed to delete public R2 object during account hard-delete"
+            );
+          }
+        }
+      }
+
+      if (privateStorage) {
+        for (const key of privateKeys) {
+          try {
+            await privateStorage.deleteObject(key);
+            deletedStorageObjects += 1;
+          } catch (error) {
+            storageErrors += 1;
+            logger.error(
+              { err: error, key, userId: u.id },
+              "Failed to delete private R2 object during account hard-delete"
+            );
+          }
         }
       }
     }

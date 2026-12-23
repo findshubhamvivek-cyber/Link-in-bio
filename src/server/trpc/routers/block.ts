@@ -1,16 +1,20 @@
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, isNull, max } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, max } from "drizzle-orm";
 import { z } from "zod";
-import { blocks, profiles, uploads } from "@/db/schema";
+import { blocks, profiles, profileTabs, uploads } from "@/db/schema";
 import { markProfileDirty } from "@/lib/cache/purge-batcher";
 import { parseAllowedMediaUrl } from "@/lib/renderer/embeds";
 import {
+  blockTypeSchema,
   customStylesSchema,
   linkLayoutSchema,
   migrateBlockData,
   validateBlockData,
+  type AnnounceBlockData,
   type BlockData,
   type BlockType,
+  type CalendarBlockData,
+  type CountdownBlockData,
   type MediaBlockData,
   type SocialsBlockData,
 } from "@/lib/schemas/bio";
@@ -19,14 +23,9 @@ import { isUnsafeVerdict, scanOutboundUrl } from "@/lib/trust/web-risk";
 import { createTRPCRouter, protectedProcedure } from "../init";
 import { assertWorkspaceFullAccess } from "./workspace";
 
-const blockTypeInputSchema = z.enum([
-  "LINK",
-  "SOCIALS",
-  "TEXT",
-  "DIVIDER",
-  "MEDIA",
-  "FOLDER",
-]);
+function isHttpUrl(value: string | null | undefined): value is string {
+  return Boolean(value && (value.startsWith("http://") || value.startsWith("https://")));
+}
 
 function extractUrlsToScan(
   type: BlockType,
@@ -34,21 +33,32 @@ function extractUrlsToScan(
   data: unknown
 ): string[] {
   const urls: string[] = [];
-  if (url && (url.startsWith("http://") || url.startsWith("https://"))) {
+  if (isHttpUrl(url)) {
     urls.push(url);
   }
-  if (type === "SOCIALS" && data && typeof data === "object") {
+  if (!data || typeof data !== "object") {
+    return urls;
+  }
+  if (type === "SOCIALS") {
     const items = (data as SocialsBlockData).items ?? [];
     for (const item of items) {
-      if (item.url.startsWith("http://") || item.url.startsWith("https://")) {
-        urls.push(item.url);
-      }
+      if (isHttpUrl(item.url)) urls.push(item.url);
     }
-  }
-  if (type === "MEDIA" && data && typeof data === "object") {
+  } else if (type === "MEDIA") {
     const media = data as MediaBlockData;
-    if (media.sourceUrl) urls.push(media.sourceUrl);
-    if (media.embedUrl) urls.push(media.embedUrl);
+    if (isHttpUrl(media.sourceUrl)) urls.push(media.sourceUrl);
+    if (isHttpUrl(media.embedUrl)) urls.push(media.embedUrl);
+  } else if (type === "ANNOUNCE") {
+    const announce = data as AnnounceBlockData;
+    if (isHttpUrl(announce.ctaUrl)) urls.push(announce.ctaUrl);
+  } else if (type === "COUNTDOWN") {
+    const countdown = data as CountdownBlockData;
+    if (isHttpUrl(countdown.ctaUrl)) urls.push(countdown.ctaUrl);
+  } else if (type === "CALENDAR") {
+    const calendar = data as CalendarBlockData;
+    for (const item of calendar.items ?? []) {
+      if (isHttpUrl(item.url)) urls.push(item.url);
+    }
   }
   return Array.from(new Set(urls));
 }
@@ -95,7 +105,7 @@ export const blockRouter = createTRPCRouter({
       const rows = await ctx.db
         .select()
         .from(blocks)
-        .where(eq(blocks.profileId, profile.id))
+        .where(and(eq(blocks.profileId, profile.id), isNull(blocks.deletedAt)))
         .orderBy(asc(blocks.orderKey), asc(blocks.createdAt));
 
       return rows.map((row) => ({
@@ -108,8 +118,9 @@ export const blockRouter = createTRPCRouter({
     .input(
       z.object({
         profileId: z.string().uuid(),
+        tabId: z.string().uuid().optional().nullable(),
         parentFolderId: z.string().uuid().optional().nullable(),
-        type: blockTypeInputSchema,
+        type: blockTypeSchema,
         layout: z.string().min(1).max(40).default("button"),
         title: z.string().trim().max(160).default(""),
         url: z
@@ -121,6 +132,7 @@ export const blockRouter = createTRPCRouter({
           .optional()
           .nullable(),
         thumbnailUploadId: z.string().uuid().optional().nullable(),
+        fileUploadId: z.string().uuid().optional().nullable(),
         data: z.unknown(),
         customStyles: customStylesSchema.optional().nullable(),
         orderKey: z.string().min(1).max(64).optional(),
@@ -144,6 +156,20 @@ export const blockRouter = createTRPCRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Profile not found." });
       }
 
+      if (input.tabId) {
+        const [ownedTab] = await ctx.db
+          .select({ id: profileTabs.id })
+          .from(profileTabs)
+          .where(and(eq(profileTabs.id, input.tabId), eq(profileTabs.profileId, profile.id)))
+          .limit(1);
+        if (!ownedTab) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Selected tab does not belong to this profile.",
+          });
+        }
+      }
+
       if (input.parentFolderId) {
         if (input.type === "FOLDER") {
           throw new TRPCError({
@@ -157,7 +183,8 @@ export const blockRouter = createTRPCRouter({
           .where(
             and(
               eq(blocks.id, input.parentFolderId),
-              eq(blocks.profileId, profile.id)
+              eq(blocks.profileId, profile.id),
+              isNull(blocks.deletedAt)
             )
           )
           .limit(1);
@@ -185,6 +212,25 @@ export const blockRouter = createTRPCRouter({
           throw new TRPCError({
             code: "BAD_REQUEST",
             message: "Thumbnail upload does not belong to this workspace.",
+          });
+        }
+      }
+
+      if (input.fileUploadId) {
+        const [ownedFile] = await ctx.db
+          .select({ id: uploads.id, isPrivate: uploads.isPrivate })
+          .from(uploads)
+          .where(
+            and(
+              eq(uploads.id, input.fileUploadId),
+              eq(uploads.workspaceId, ctx.workspace.id)
+            )
+          )
+          .limit(1);
+        if (!ownedFile || !ownedFile.isPrivate) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Downloadable file upload does not exist in this workspace.",
           });
         }
       }
@@ -231,9 +277,14 @@ export const blockRouter = createTRPCRouter({
         const scopeCondition = input.parentFolderId
           ? and(
               eq(blocks.profileId, profile.id),
-              eq(blocks.parentFolderId, input.parentFolderId)
+              eq(blocks.parentFolderId, input.parentFolderId),
+              isNull(blocks.deletedAt)
             )
-          : and(eq(blocks.profileId, profile.id), isNull(blocks.parentFolderId));
+          : and(
+              eq(blocks.profileId, profile.id),
+              isNull(blocks.parentFolderId),
+              isNull(blocks.deletedAt)
+            );
 
         const [maxRow] = await ctx.db
           .select({ maxKey: max(blocks.orderKey) })
@@ -249,12 +300,14 @@ export const blockRouter = createTRPCRouter({
         .insert(blocks)
         .values({
           profileId: profile.id,
+          tabId: input.tabId ?? null,
           parentFolderId: input.parentFolderId ?? null,
           type: input.type,
           layout: input.layout,
           title: input.title,
           url: input.url ?? null,
           thumbnailUploadId: input.thumbnailUploadId ?? null,
+          fileUploadId: input.fileUploadId ?? null,
           data: validatedData,
           customStyles: input.customStyles ?? null,
           orderKey,
@@ -269,6 +322,7 @@ export const blockRouter = createTRPCRouter({
     .input(
       z.object({
         blockId: z.string().uuid(),
+        tabId: z.string().uuid().optional().nullable(),
         title: z.string().trim().max(160).optional(),
         url: z
           .string()
@@ -280,6 +334,7 @@ export const blockRouter = createTRPCRouter({
           .nullable(),
         layout: z.string().min(1).max(40).optional(),
         thumbnailUploadId: z.string().uuid().optional().nullable(),
+        fileUploadId: z.string().uuid().optional().nullable(),
         parentFolderId: z.string().uuid().optional().nullable(),
         data: z.unknown().optional(),
         customStyles: customStylesSchema.optional().nullable(),
@@ -303,12 +358,32 @@ export const blockRouter = createTRPCRouter({
         .from(blocks)
         .innerJoin(profiles, eq(profiles.id, blocks.profileId))
         .where(
-          and(eq(blocks.id, input.blockId), eq(profiles.workspaceId, ctx.workspace.id))
+          and(
+            eq(blocks.id, input.blockId),
+            eq(profiles.workspaceId, ctx.workspace.id),
+            isNull(blocks.deletedAt)
+          )
         )
         .limit(1);
 
       if (!row) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Block not found." });
+      }
+
+      if (input.tabId) {
+        const [ownedTab] = await ctx.db
+          .select({ id: profileTabs.id })
+          .from(profileTabs)
+          .where(
+            and(eq(profileTabs.id, input.tabId), eq(profileTabs.profileId, row.profileId))
+          )
+          .limit(1);
+        if (!ownedTab) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Selected tab does not belong to this profile.",
+          });
+        }
       }
 
       if (input.layout !== undefined && row.block.type === "LINK") {
@@ -334,7 +409,8 @@ export const blockRouter = createTRPCRouter({
           .where(
             and(
               eq(blocks.id, input.parentFolderId),
-              eq(blocks.profileId, row.profileId)
+              eq(blocks.profileId, row.profileId),
+              isNull(blocks.deletedAt)
             )
           )
           .limit(1);
@@ -361,6 +437,25 @@ export const blockRouter = createTRPCRouter({
           throw new TRPCError({
             code: "BAD_REQUEST",
             message: "Thumbnail upload does not belong to this workspace.",
+          });
+        }
+      }
+
+      if (input.fileUploadId) {
+        const [ownedFile] = await ctx.db
+          .select({ id: uploads.id, isPrivate: uploads.isPrivate })
+          .from(uploads)
+          .where(
+            and(
+              eq(uploads.id, input.fileUploadId),
+              eq(uploads.workspaceId, ctx.workspace.id)
+            )
+          )
+          .limit(1);
+        if (!ownedFile || !ownedFile.isPrivate) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Downloadable file upload does not exist in this workspace.",
           });
         }
       }
@@ -394,6 +489,7 @@ export const blockRouter = createTRPCRouter({
       const [updated] = await ctx.db
         .update(blocks)
         .set({
+          tabId: input.tabId !== undefined ? input.tabId : row.block.tabId,
           title: input.title ?? row.block.title,
           url: nextUrl,
           layout: input.layout ?? row.block.layout,
@@ -401,6 +497,10 @@ export const blockRouter = createTRPCRouter({
             input.thumbnailUploadId !== undefined
               ? input.thumbnailUploadId
               : row.block.thumbnailUploadId,
+          fileUploadId:
+            input.fileUploadId !== undefined
+              ? input.fileUploadId
+              : row.block.fileUploadId,
           parentFolderId:
             input.parentFolderId !== undefined
               ? input.parentFolderId
@@ -459,7 +559,13 @@ export const blockRouter = createTRPCRouter({
               parentFolderId: input.parentFolderId,
               updatedAt: now,
             })
-            .where(and(eq(blocks.id, blockId), eq(blocks.profileId, profile.id)));
+            .where(
+              and(
+                eq(blocks.id, blockId),
+                eq(blocks.profileId, profile.id),
+                isNull(blocks.deletedAt)
+              )
+            );
         }
       });
 
@@ -467,6 +573,9 @@ export const blockRouter = createTRPCRouter({
       return { reorderedCount: uniqueIds.length };
     }),
 
+  /**
+   * Soft-deletes a block into the 30-day Trash (also soft-deletes children if deleting a folder).
+   */
   delete: protectedProcedure
     .input(z.object({ blockId: z.string().uuid() }))
     .mutation(async ({ ctx, input }) => {
@@ -478,13 +587,18 @@ export const blockRouter = createTRPCRouter({
       const [existing] = await ctx.db
         .select({
           id: blocks.id,
+          type: blocks.type,
           profileId: profiles.id,
           profileSlug: profiles.slug,
         })
         .from(blocks)
         .innerJoin(profiles, eq(profiles.id, blocks.profileId))
         .where(
-          and(eq(blocks.id, input.blockId), eq(profiles.workspaceId, ctx.workspace.id))
+          and(
+            eq(blocks.id, input.blockId),
+            eq(profiles.workspaceId, ctx.workspace.id),
+            isNull(blocks.deletedAt)
+          )
         )
         .limit(1);
 
@@ -492,8 +606,148 @@ export const blockRouter = createTRPCRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Block not found." });
       }
 
-      await ctx.db.delete(blocks).where(eq(blocks.id, existing.id));
+      const now = new Date();
+      await ctx.db.transaction(async (tx) => {
+        await tx
+          .update(blocks)
+          .set({ deletedAt: now, updatedAt: now })
+          .where(eq(blocks.id, existing.id));
+
+        if (existing.type === "FOLDER") {
+          await tx
+            .update(blocks)
+            .set({ deletedAt: now, updatedAt: now })
+            .where(
+              and(eq(blocks.parentFolderId, existing.id), isNull(blocks.deletedAt))
+            );
+        }
+      });
+
       await markProfileDirty({ profileId: existing.profileId, slug: existing.profileSlug });
-      return { deletedId: existing.id };
+      return { deletedId: existing.id, trashedAt: now.toISOString() };
+    }),
+
+  listTrash: protectedProcedure
+    .input(z.object({ profileId: z.string().uuid() }))
+    .query(async ({ ctx, input }) => {
+      const [profile] = await ctx.db
+        .select({ id: profiles.id })
+        .from(profiles)
+        .where(
+          and(eq(profiles.id, input.profileId), eq(profiles.workspaceId, ctx.workspace.id))
+        )
+        .limit(1);
+
+      if (!profile) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Profile not found." });
+      }
+
+      const rows = await ctx.db
+        .select()
+        .from(blocks)
+        .where(and(eq(blocks.profileId, profile.id), isNotNull(blocks.deletedAt)))
+        .orderBy(desc(blocks.deletedAt));
+
+      return rows.map((row) => ({
+        ...row,
+        data: migrateBlockData(row.type, row.data),
+      }));
+    }),
+
+  restore: protectedProcedure
+    .input(z.object({ blockId: z.string().uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to restore trashed blocks."
+      );
+
+      const [existing] = await ctx.db
+        .select({
+          block: blocks,
+          profileId: profiles.id,
+          profileSlug: profiles.slug,
+        })
+        .from(blocks)
+        .innerJoin(profiles, eq(profiles.id, blocks.profileId))
+        .where(
+          and(
+            eq(blocks.id, input.blockId),
+            eq(profiles.workspaceId, ctx.workspace.id),
+            isNotNull(blocks.deletedAt)
+          )
+        )
+        .limit(1);
+
+      if (!existing) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Trashed block not found." });
+      }
+
+      // If parent folder is still deleted or missing, promote restored block to top-level
+      let nextParentFolderId = existing.block.parentFolderId;
+      if (nextParentFolderId) {
+        const [activeParent] = await ctx.db
+          .select({ id: blocks.id })
+          .from(blocks)
+          .where(and(eq(blocks.id, nextParentFolderId), isNull(blocks.deletedAt)))
+          .limit(1);
+        if (!activeParent) {
+          nextParentFolderId = null;
+        }
+      }
+
+      const [restored] = await ctx.db
+        .update(blocks)
+        .set({
+          deletedAt: null,
+          parentFolderId: nextParentFolderId,
+          updatedAt: new Date(),
+        })
+        .where(eq(blocks.id, existing.block.id))
+        .returning();
+
+      await markProfileDirty({ profileId: existing.profileId, slug: existing.profileSlug });
+      return restored;
+    }),
+
+  purgeDeleted: protectedProcedure
+    .input(
+      z.object({
+        profileId: z.string().uuid(),
+        blockId: z.string().uuid().optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to empty trash."
+      );
+
+      const [profile] = await ctx.db
+        .select({ id: profiles.id })
+        .from(profiles)
+        .where(
+          and(eq(profiles.id, input.profileId), eq(profiles.workspaceId, ctx.workspace.id))
+        )
+        .limit(1);
+
+      if (!profile) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Profile not found." });
+      }
+
+      const whereClause = input.blockId
+        ? and(
+            eq(blocks.id, input.blockId),
+            eq(blocks.profileId, profile.id),
+            isNotNull(blocks.deletedAt)
+          )
+        : and(eq(blocks.profileId, profile.id), isNotNull(blocks.deletedAt));
+
+      const removed = await ctx.db
+        .delete(blocks)
+        .where(whereClause)
+        .returning({ id: blocks.id });
+
+      return { purgedCount: removed.length };
     }),
 });

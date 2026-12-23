@@ -432,9 +432,10 @@ flowchart LR
 - **Organic signup opens when this phase passes.**
 - **Hard deadline:** billing and Lite mode must be live before **(first claim date + promo length − 30 days)**.
 
-### Release 1.1 (about 4 weeks)
+### Release 1.1 (about 4 weeks — detailed in `docs/V1_1_ARCHITECTURE_AND_IMPLEMENTATION_PLAN.md`)
 - **Moved out of v1.0:** Form block (email signup + CSV export), Countdown block, tabs, scheduling (with delayed purge jobs), trash, vCard, 2 more header layouts, tactile button styles, animated shader backgrounds, 4 more presets, bulk CSV prospects, admin claim-reversal UI.
 - **Planned v1.1 features:** the remaining 9 block types + 10 layouts; password/age/form gates; custom domains (Cloudflare for SaaS; purge tags shared across hostnames); QR studio + shortlinks; Instagram auto-sync once Meta approves.
+- **Phased breakdown:** Phase 1 (Blocks, Layouts, Theme Engine, Tabs, Trash & vCard), Phase 2 (Scheduling & Content Gates), Phase 3 (Custom Domains, QR Studio & Shortlinks), Phase 4 (Bulk CSV Prospects, Admin Claim Reversal & Instagram Auto-Sync).
 
 ### Release 1.2 (post-traction)
 AI page editor, AI wordmarks, visitor AI chat; ESP integrations; public REST API + scoped keys; `/tools/*` SEO micro-tools; scale-out per §6.3.

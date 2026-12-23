@@ -118,5 +118,94 @@
       "buttonRadius": "md",
       "fontPair": "mono"
     }
+  },
+  {
+    "id": "executive-card",
+    "name": "Executive Card",
+    "description": "Compact business header over a crisp split horizon with tactile convex buttons",
+    "theme": {
+      "v": 1,
+      "headerLayout": "business",
+      "backgroundMode": "split",
+      "backgroundValue": "#F6F5F2",
+      "splitSecondaryColor": "#FFFFFF",
+      "bannerColor": "#222222",
+      "surfaceColor": "#FFFFFF",
+      "textColor": "#1D1D1F",
+      "mutedTextColor": "#636366",
+      "accentColor": "#E05A47",
+      "borderColor": "#E5E5EA",
+      "buttonStyle": "convex",
+      "buttonRadius": "lg",
+      "fontPair": "jakarta",
+      "enableSheet": true
+    }
+  },
+  {
+    "id": "sunlit-aurora",
+    "name": "Sunlit Aurora",
+    "description": "Gentle animated terracotta-peach shader canvas with frosted glass cards",
+    "theme": {
+      "v": 1,
+      "headerLayout": "classic",
+      "backgroundMode": "animated",
+      "backgroundValue": "mesh_gradient",
+      "animatedPreset": "mesh_gradient",
+      "bannerColor": "#E05A47",
+      "surfaceColor": "#FFFFFF",
+      "textColor": "#222222",
+      "mutedTextColor": "#5E5654",
+      "accentColor": "#E05A47",
+      "borderColor": "#F0DFDA",
+      "buttonStyle": "frosted_glass",
+      "buttonRadius": "pill",
+      "fontPair": "jakarta",
+      "attentionEffect": "lift"
+    }
+  },
+  {
+    "id": "editorial-portrait",
+    "name": "Editorial Portrait",
+    "description": "Full-bleed headshot hero header with soft scrim and elevated content sheet",
+    "theme": {
+      "v": 1,
+      "headerLayout": "headshot",
+      "backgroundMode": "solid",
+      "backgroundValue": "#F7F6F3",
+      "bannerColor": "#2C2826",
+      "surfaceColor": "#FFFFFF",
+      "textColor": "#1F1D1B",
+      "mutedTextColor": "#68625C",
+      "accentColor": "#C94A38",
+      "borderColor": "#E6E2DC",
+      "buttonStyle": "shadow",
+      "buttonRadius": "lg",
+      "fontPair": "editorial",
+      "enableSheet": true,
+      "imageScrimOpacity": 0.42
+    }
+  },
+  {
+    "id": "tactile-studio",
+    "name": "Tactile Studio",
+    "description": "Soft clay surface with neo-brutalist offset shadow and playful lift interactions",
+    "theme": {
+      "v": 1,
+      "headerLayout": "classic",
+      "backgroundMode": "animated",
+      "backgroundValue": "grain_gradient",
+      "animatedPreset": "grain_gradient",
+      "bannerColor": "#222222",
+      "surfaceColor": "#FFFDF9",
+      "textColor": "#1A1A1A",
+      "mutedTextColor": "#595959",
+      "accentColor": "#E05A47",
+      "borderColor": "#222222",
+      "buttonStyle": "concave",
+      "buttonRadius": "md",
+      "buttonHardShadow": true,
+      "fontPair": "jakarta",
+      "attentionEffect": "lift"
+    }
   }
 ]

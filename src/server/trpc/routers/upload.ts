@@ -3,7 +3,13 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getEnv } from "@/config/env";
 import { uploads } from "@/db/schema";
-import { createPresignedPutUpload, isStorageConfigured } from "@/lib/storage/s3";
+import { getDownloadFileTypes } from "@/lib/renderer/presets";
+import {
+  createPresignedPrivateFilePutUpload,
+  createPresignedPutUpload,
+  isPrivateFileStorageConfigured,
+  isStorageConfigured,
+} from "@/lib/storage/s3";
 import { checkRateLimit } from "@/lib/trust/rate-limit";
 import { getImageProcessingQueue } from "@/worker/queues";
 import { createTRPCRouter, protectedProcedure } from "../init";
@@ -16,6 +22,9 @@ export const uploadRouter = createTRPCRouter({
       configured: isStorageConfigured(),
       maxBytes: env.UPLOAD_MAX_BYTES,
       allowedMimeTypes: env.UPLOAD_ALLOWED_MIME_TYPES,
+      fileConfigured: isPrivateFileStorageConfigured(),
+      fileMaxBytes: env.UPLOAD_FILE_MAX_BYTES,
+      allowedFileTypes: getDownloadFileTypes(),
     };
   }),
 
@@ -77,6 +86,7 @@ export const uploadRouter = createTRPCRouter({
         publicUrl: presigned.publicUrl,
         mime: input.mime,
         size: input.size,
+        isPrivate: false,
         status: "PENDING",
       });
 
@@ -106,5 +116,106 @@ export const uploadRouter = createTRPCRouter({
       );
 
       return { uploadId: upload.id, jobId: job.id ?? null, status: upload.status };
+    }),
+
+  requestFilePresignedUrl: protectedProcedure
+    .input(
+      z.object({
+        filename: z.string().trim().min(1).max(180),
+        mime: z.string().min(3).max(120),
+        size: z.number().int().positive(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to upload downloadable files."
+      );
+
+      if (!isPrivateFileStorageConfigured()) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Private file storage (Cloudflare R2) is not configured yet.",
+        });
+      }
+
+      if (!ctx.skipRateLimit) {
+        const env = getEnv();
+        const rate = await checkRateLimit({
+          namespace: "upload",
+          identifier: ctx.workspace.id,
+          limit: env.RATE_LIMIT_UPLOAD_MAX,
+          windowSeconds: env.RATE_LIMIT_UPLOAD_WINDOW_SECONDS,
+        });
+        if (!rate.allowed) {
+          throw new TRPCError({
+            code: "TOO_MANY_REQUESTS",
+            message: "Upload limit reached. Please wait before uploading more files.",
+          });
+        }
+      }
+
+      let presigned;
+      try {
+        presigned = await createPresignedPrivateFilePutUpload({
+          workspaceId: ctx.workspace.id,
+          filename: input.filename,
+          mime: input.mime,
+          size: input.size,
+        });
+      } catch (error) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: error instanceof Error ? error.message : "Invalid file upload parameters.",
+        });
+      }
+
+      await ctx.db.insert(uploads).values({
+        id: presigned.uploadId,
+        workspaceId: ctx.workspace.id,
+        uploadedByUserId: ctx.user.id,
+        r2Key: presigned.r2Key,
+        publicUrl: "",
+        mime: input.mime,
+        size: input.size,
+        isPrivate: true,
+        originalFilename: presigned.safeFilename,
+        status: "PENDING",
+      });
+
+      return presigned;
+    }),
+
+  confirmFileUpload: protectedProcedure
+    .input(z.object({ uploadId: z.string().uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const [upload] = await ctx.db
+        .select()
+        .from(uploads)
+        .where(
+          and(
+            eq(uploads.id, input.uploadId),
+            eq(uploads.workspaceId, ctx.workspace.id),
+            eq(uploads.isPrivate, true)
+          )
+        )
+        .limit(1);
+
+      if (!upload) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Private file upload not found." });
+      }
+
+      await ctx.db
+        .update(uploads)
+        .set({ status: "READY" })
+        .where(eq(uploads.id, upload.id));
+
+      return {
+        uploadId: upload.id,
+        status: "READY" as const,
+        filename: upload.originalFilename ?? "download",
+        size: upload.size,
+        mime: upload.mime,
+      };
     }),
 });

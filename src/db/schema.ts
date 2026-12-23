@@ -15,11 +15,13 @@ import {
 import { citext } from "./custom-types";
 import type {
   BlockData,
+  BlockType,
   CustomStyles,
   ProfileSettings,
   SeoConfig,
   ThemeConfig,
   TrackingPixelsConfig,
+  VcardConfig,
 } from "@/lib/schemas/bio";
 
 export const userRoleEnum = pgEnum("user_role", ["USER", "ADMIN"]);
@@ -41,6 +43,22 @@ export const blockTypeEnum = pgEnum("block_type", [
   "DIVIDER",
   "MEDIA",
   "FOLDER",
+  "FORM",
+  "COUNTDOWN",
+  "FILE_DOWNLOAD",
+  "ANNOUNCE",
+  "FAQ",
+  "TESTIMONIALS",
+  "TIMELINE",
+  "RESUME",
+  "CALENDAR",
+  "QUOTE",
+  "MARQUEE",
+  "INSTAGRAM",
+]);
+export const formSubmissionSourceEnum = pgEnum("form_submission_source", [
+  "FORM",
+  "LEAD_GATE",
 ]);
 export const uploadStatusEnum = pgEnum("upload_status", ["PENDING", "READY", "FAILED"]);
 export const linkVerdictEnum = pgEnum("link_verdict", [
@@ -83,7 +101,7 @@ export const analyticsEventTypeEnum = pgEnum("analytics_event_type", [
 export const analyticsPageModeEnum = pgEnum("analytics_page_mode", ["FULL", "LITE"]);
 
 export interface TemplateBlockSnapshot {
-  type: "LINK" | "SOCIALS" | "TEXT" | "DIVIDER" | "MEDIA" | "FOLDER";
+  type: BlockType;
   layout: string;
   title: string;
   url?: string | null;
@@ -265,6 +283,8 @@ export const uploads = pgTable(
     width: integer("width"),
     height: integer("height"),
     variants: jsonb("variants").$type<UploadVariants>().notNull().default({}),
+    isPrivate: boolean("is_private").notNull().default(false),
+    originalFilename: text("original_filename"),
     status: uploadStatusEnum("status").notNull().default("PENDING"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -291,6 +311,10 @@ export const profiles = pgTable(
       .$type<ProfileSettings>()
       .notNull()
       .default({ showShareButton: true, showReportLink: true }),
+    vcardConfig: jsonb("vcard_config")
+      .$type<VcardConfig>()
+      .notNull()
+      .default({ enabled: false }),
     trackingPixels: jsonb("tracking_pixels")
       .$type<TrackingPixelsConfig>()
       .notNull()
@@ -302,6 +326,27 @@ export const profiles = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index("profiles_workspace_id_idx").on(table.workspaceId)]
+);
+
+export const profileTabs = pgTable(
+  "profile_tabs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    profileId: uuid("profile_id")
+      .notNull()
+      .references(() => profiles.id, { onDelete: "cascade" }),
+    slug: citext("slug").notNull(),
+    label: text("label").notNull(),
+    orderKey: text("order_key").notNull(),
+    isDefault: boolean("is_default").notNull().default(false),
+    isVisible: boolean("is_visible").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("profile_tabs_profile_slug_uidx").on(table.profileId, table.slug),
+    index("profile_tabs_profile_order_idx").on(table.profileId, table.orderKey),
+  ]
 );
 
 export const slugRedirects = pgTable(
@@ -327,6 +372,9 @@ export const blocks = pgTable(
     profileId: uuid("profile_id")
       .notNull()
       .references(() => profiles.id, { onDelete: "cascade" }),
+    tabId: uuid("tab_id").references(() => profileTabs.id, {
+      onDelete: "set null",
+    }),
     parentFolderId: uuid("parent_folder_id").references((): AnyPgColumn => blocks.id, {
       onDelete: "cascade",
     }),
@@ -338,13 +386,45 @@ export const blocks = pgTable(
     thumbnailUploadId: uuid("thumbnail_upload_id").references(() => uploads.id, {
       onDelete: "set null",
     }),
+    fileUploadId: uuid("file_upload_id").references(() => uploads.id, {
+      onDelete: "set null",
+    }),
     data: jsonb("data").$type<BlockData>().notNull(),
     customStyles: jsonb("custom_styles").$type<CustomStyles>(),
     isHidden: boolean("is_hidden").notNull().default(false),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index("blocks_profile_order_idx").on(table.profileId, table.orderKey)]
+  (table) => [
+    index("blocks_profile_order_idx").on(table.profileId, table.orderKey),
+    index("blocks_profile_deleted_idx").on(table.profileId, table.deletedAt),
+  ]
+);
+
+export const formSubmissions = pgTable(
+  "form_submissions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    profileId: uuid("profile_id")
+      .notNull()
+      .references(() => profiles.id, { onDelete: "cascade" }),
+    blockId: uuid("block_id")
+      .notNull()
+      .references(() => blocks.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    email: citext("email"),
+    answers: jsonb("answers").$type<Record<string, string>>().notNull().default({}),
+    sourceType: formSubmissionSourceEnum("source_type").notNull().default("FORM"),
+    submitterIpHash: text("submitter_ip_hash").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("form_submissions_block_created_idx").on(table.blockId, table.createdAt),
+    index("form_submissions_workspace_created_idx").on(table.workspaceId, table.createdAt),
+  ]
 );
 
 // Trust, safety, audit & DB-backed configuration

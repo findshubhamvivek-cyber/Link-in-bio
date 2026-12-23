@@ -1,19 +1,37 @@
 import socialPlatformsData from "../../../data/social-platforms.json";
 import type {
+  AnnounceBlockData,
   BlockData,
   BlockType,
   CustomStyles,
   ThemeConfig,
 } from "@/lib/schemas/bio";
 
+export interface RenderableTab {
+  id: string;
+  slug: string;
+  label: string;
+  isDefault: boolean;
+  isVisible: boolean;
+}
+
+export interface RenderableFileMeta {
+  filename: string;
+  size: number;
+  mime: string;
+}
+
 export interface RenderableBlock {
   id: string;
+  tabId?: string | null;
   parentFolderId?: string | null;
   type: BlockType;
   layout: string;
   title: string;
   url: string | null;
   thumbnailUrl?: string | null;
+  fileUploadId?: string | null;
+  fileMeta?: RenderableFileMeta | null;
   data: BlockData;
   customStyles: CustomStyles | null;
   isHidden: boolean;
@@ -29,11 +47,15 @@ export interface RenderableProfile {
   liteLinkIds: string[];
   showShareButton: boolean;
   showReportLink: boolean;
+  vcardEnabled?: boolean;
 }
 
 export interface ProfileRenderModelInput {
   profile: RenderableProfile;
   blocks: RenderableBlock[];
+  tabs?: RenderableTab[];
+  activeTabSlug?: string | null;
+  allowDirectTabUrls?: boolean;
   mode: "FULL" | "LITE";
   appName: string;
   publicBaseUrl: string;
@@ -44,7 +66,15 @@ export interface ProfileRenderModelInput {
 export type RenderNode =
   | { kind: "block"; block: RenderableBlock }
   | { kind: "grid"; columns: 2 | 3; items: RenderableBlock[] }
+  | { kind: "carousel"; items: RenderableBlock[] }
   | { kind: "folder"; block: RenderableBlock; children: RenderNode[] };
+
+export interface RenderableTabSection {
+  tab: RenderableTab;
+  isActive: boolean;
+  href: string | null;
+  nodes: RenderNode[];
+}
 
 export const SOCIAL_LABELS: Record<string, string> = Object.fromEntries(
   (socialPlatformsData as Array<{ id: string; label: string }>).map((item) => [
@@ -87,7 +117,7 @@ export function selectLiteBlocks(
 function groupBlocksIntoNodes(
   flatBlocks: RenderableBlock[],
   childrenByFolderId: Map<string, RenderableBlock[]>,
-  allowGrids: boolean
+  allowCollections: boolean
 ): RenderNode[] {
   const nodes: RenderNode[] = [];
   let idx = 0;
@@ -96,7 +126,7 @@ function groupBlocksIntoNodes(
     const block = flatBlocks[idx];
 
     if (
-      allowGrids &&
+      allowCollections &&
       block.type === "LINK" &&
       (block.layout === "grid_2" || block.layout === "grid_3")
     ) {
@@ -117,9 +147,25 @@ function groupBlocksIntoNodes(
       continue;
     }
 
+    if (allowCollections && block.type === "LINK" && block.layout === "carousel") {
+      const items: RenderableBlock[] = [block];
+      let nextIdx = idx + 1;
+      while (
+        nextIdx < flatBlocks.length &&
+        flatBlocks[nextIdx].type === "LINK" &&
+        flatBlocks[nextIdx].layout === "carousel"
+      ) {
+        items.push(flatBlocks[nextIdx]);
+        nextIdx += 1;
+      }
+      nodes.push({ kind: "carousel", items });
+      idx = nextIdx;
+      continue;
+    }
+
     if (block.type === "FOLDER") {
       const rawChildren = childrenByFolderId.get(block.id) ?? [];
-      const childNodes = groupBlocksIntoNodes(rawChildren, new Map(), allowGrids);
+      const childNodes = groupBlocksIntoNodes(rawChildren, new Map(), allowCollections);
       nodes.push({ kind: "folder", block, children: childNodes });
       idx += 1;
       continue;
@@ -132,6 +178,30 @@ function groupBlocksIntoNodes(
   return nodes;
 }
 
+function buildNodesForSubset(subset: RenderableBlock[]): RenderNode[] {
+  const folderIds = new Set(
+    subset.filter((b) => b.type === "FOLDER").map((b) => b.id)
+  );
+  const childrenByFolder = new Map<string, RenderableBlock[]>();
+  const topLevel: RenderableBlock[] = [];
+
+  for (const block of subset) {
+    if (
+      block.parentFolderId &&
+      folderIds.has(block.parentFolderId) &&
+      block.type !== "FOLDER"
+    ) {
+      const list = childrenByFolder.get(block.parentFolderId) ?? [];
+      list.push(block);
+      childrenByFolder.set(block.parentFolderId, list);
+    } else if (!block.parentFolderId) {
+      topLevel.push(block);
+    }
+  }
+
+  return groupBlocksIntoNodes(topLevel, childrenByFolder, true);
+}
+
 export function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "?";
@@ -139,11 +209,24 @@ export function getInitials(name: string): string {
   return `${parts[0][0] ?? ""}${parts[parts.length - 1][0] ?? ""}`.toUpperCase();
 }
 
+export function formatFileSize(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function buildProfileViewModel(input: ProfileRenderModelInput) {
   const isLite = input.mode === "LITE";
+  const theme = input.profile.theme;
 
   let visibleBlocks: RenderableBlock[];
   let renderNodes: RenderNode[];
+  let tabSections: RenderableTabSection[] = [];
+  let pinnedSocialsBlock: RenderableBlock | null = null;
+  let popupBlock: RenderableBlock | null = null;
+
+  const socialsPosition = isLite ? "inline" : (theme.socialIconsPosition ?? "inline");
 
   if (isLite) {
     visibleBlocks = selectLiteBlocks(
@@ -154,53 +237,126 @@ export function buildProfileViewModel(input: ProfileRenderModelInput) {
     renderNodes = visibleBlocks.map((block) => ({ kind: "block", block }));
   } else {
     visibleBlocks = input.blocks.filter((b) => !b.isHidden);
-    const folderIds = new Set(
-      visibleBlocks.filter((b) => b.type === "FOLDER").map((b) => b.id)
-    );
-    const childrenByFolder = new Map<string, RenderableBlock[]>();
-    const topLevel: RenderableBlock[] = [];
 
-    for (const block of visibleBlocks) {
-      if (block.parentFolderId && folderIds.has(block.parentFolderId) && block.type !== "FOLDER") {
-        const list = childrenByFolder.get(block.parentFolderId) ?? [];
-        list.push(block);
-        childrenByFolder.set(block.parentFolderId, list);
-      } else if (!block.parentFolderId) {
-        topLevel.push(block);
+    let flowBlocks = visibleBlocks;
+    if (socialsPosition === "top" || socialsPosition === "bottom") {
+      const firstSocial = flowBlocks.find(
+        (b) => b.type === "SOCIALS" && !b.parentFolderId
+      );
+      if (firstSocial) {
+        pinnedSocialsBlock = firstSocial;
+        flowBlocks = flowBlocks.filter((b) => b.id !== firstSocial.id);
       }
     }
 
-    renderNodes = groupBlocksIntoNodes(topLevel, childrenByFolder, true);
+    const firstPopup = flowBlocks.find(
+      (b) =>
+        b.type === "ANNOUNCE" &&
+        !b.parentFolderId &&
+        (b.data as AnnounceBlockData).style === "popup"
+    );
+    if (firstPopup) {
+      popupBlock = firstPopup;
+      flowBlocks = flowBlocks.filter((b) => b.id !== firstPopup.id);
+    }
+
+    const visibleTabs = (input.tabs ?? []).filter((t) => t.isVisible);
+    if (visibleTabs.length >= 2) {
+      const defaultTab = visibleTabs.find((t) => t.isDefault) ?? visibleTabs[0];
+      const requestedSlug = input.activeTabSlug?.trim().toLowerCase() ?? null;
+      const activeTab =
+        (requestedSlug
+          ? visibleTabs.find((t) => t.slug.toLowerCase() === requestedSlug)
+          : null) ?? defaultTab;
+      const validTabIds = new Set(visibleTabs.map((t) => t.id));
+
+      tabSections = visibleTabs.map((tab) => {
+        const tabBlocks = flowBlocks.filter((b) => {
+          if (!b.tabId || !validTabIds.has(b.tabId)) {
+            return tab.id === defaultTab.id;
+          }
+          return b.tabId === tab.id;
+        });
+        const href = input.allowDirectTabUrls
+          ? tab.id === defaultTab.id
+            ? `/${encodeURIComponent(input.profile.slug)}`
+            : `/${encodeURIComponent(input.profile.slug)}/${encodeURIComponent(tab.slug)}`
+          : null;
+        return {
+          tab,
+          isActive: tab.id === activeTab.id,
+          href,
+          nodes: buildNodesForSubset(tabBlocks),
+        };
+      });
+
+      const activeSection = tabSections.find((s) => s.isActive) ?? tabSections[0];
+      renderNodes = activeSection?.nodes ?? [];
+    } else {
+      renderNodes = buildNodesForSubset(flowBlocks);
+    }
   }
 
   const hasMediaEmbeds = !isLite && visibleBlocks.some((b) => b.type === "MEDIA");
+  const hasCountdown = !isLite && visibleBlocks.some((b) => b.type === "COUNTDOWN");
+  const hasForm = !isLite && visibleBlocks.some((b) => b.type === "FORM");
+  const hasTabs = !isLite && tabSections.length >= 2;
+  const hasPopup = !isLite && Boolean(popupBlock);
 
   const radiusClass =
-    isLite || input.profile.theme.buttonRadius === "lg"
+    isLite || theme.buttonRadius === "lg"
       ? "ll-radius-lg"
-      : input.profile.theme.buttonRadius === "pill"
+      : theme.buttonRadius === "pill"
         ? "ll-radius-pill"
         : "ll-radius-md";
 
-  const buttonVariantClass = isLite
+  const baseButtonStyle = isLite
     ? "ll-btn-shadow"
-    : input.profile.theme.buttonStyle === "outline"
+    : theme.buttonStyle === "outline"
       ? "ll-btn-outline"
-      : input.profile.theme.buttonStyle === "flat"
+      : theme.buttonStyle === "flat"
         ? "ll-btn-flat"
-        : "ll-btn-shadow";
+        : theme.buttonStyle === "concave"
+          ? "ll-btn-concave"
+          : theme.buttonStyle === "convex"
+            ? "ll-btn-convex"
+            : theme.buttonStyle === "frosted_glass"
+              ? "ll-btn-glass"
+              : "ll-btn-shadow";
 
-  const headerLayout = isLite ? "classic" : input.profile.theme.headerLayout;
+  const hardShadowClass = !isLite && theme.buttonHardShadow ? " ll-btn-hard-shadow" : "";
+  const effectClass =
+    !isLite && theme.attentionEffect && theme.attentionEffect !== "none"
+      ? ` ll-fx-${theme.attentionEffect}`
+      : "";
+  const buttonVariantClass = `${baseButtonStyle}${hardShadowClass}${effectClass}`;
+
+  const headerLayout = isLite ? "classic" : theme.headerLayout;
+  const enableSheet = !isLite && Boolean(theme.enableSheet);
+  const vcardEnabled = !isLite && Boolean(input.profile.vcardEnabled);
+
   const base = input.publicBaseUrl.replace(/\/$/, "");
   const signupRefUrl = `${base}/signup?ref=${encodeURIComponent(input.profile.slug)}`;
   const reportUrl = `${base}/support?report=${encodeURIComponent(input.profile.slug)}`;
+  const vcardUrl = `/${encodeURIComponent(input.profile.slug)}/vcf`;
 
   return {
     isLite,
     headerLayout,
+    enableSheet,
+    vcardEnabled,
+    vcardUrl,
+    socialsPosition,
+    pinnedSocialsBlock,
+    popupBlock,
     visibleBlocks,
     renderNodes,
+    tabSections,
     hasMediaEmbeds,
+    hasCountdown,
+    hasForm,
+    hasTabs,
+    hasPopup,
     radiusClass,
     buttonVariantClass,
     signupRefUrl,

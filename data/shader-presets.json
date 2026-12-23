@@ -1,0 +1,23 @@
+[
+  {
+    "id": "mesh_gradient",
+    "label": "Terracotta Mesh",
+    "description": "Soft breathing terracotta, blush, and warm ivory mesh",
+    "fallbackColor": "#FDF6F2",
+    "stops": ["#FCE8E2", "#F8F2EC", "#FDECE8", "#F4EAE4"]
+  },
+  {
+    "id": "grain_gradient",
+    "label": "Studio Grain",
+    "description": "Subtle warm paper sweep with tactile grain texture",
+    "fallbackColor": "#F8F6F2",
+    "stops": ["#FAF7F2", "#EFEAE2", "#F7F1EB", "#EAE4DC"]
+  },
+  {
+    "id": "aurora_wave",
+    "label": "Coastal Aurora",
+    "description": "Slow drifting mist, sage, and warm coral twilight",
+    "fallbackColor": "#F3F7F9",
+    "stops": ["#E9F2F7", "#F7EFEA", "#EBF3EE", "#F4EDF2"]
+  }
+]

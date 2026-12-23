@@ -1,0 +1,184 @@
+{
+  "blocks": [
+    {
+      "type": "LINK",
+      "label": "Link",
+      "category": "essentials",
+      "description": "Button, thumbnail card, full-bleed image, grid, or carousel link",
+      "defaultLayout": "button",
+      "liteSupported": true,
+      "available": true
+    },
+    {
+      "type": "SOCIALS",
+      "label": "Social Row",
+      "category": "essentials",
+      "description": "Compact row of social, podcast, shop, and payment icons",
+      "defaultLayout": "pills",
+      "liteSupported": true,
+      "available": true
+    },
+    {
+      "type": "TEXT",
+      "label": "Text Card",
+      "category": "essentials",
+      "description": "Short intro note, pitch, or studio update",
+      "defaultLayout": "card",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "MEDIA",
+      "label": "Media Embed",
+      "category": "essentials",
+      "description": "Allow-listed embeds for YouTube, Spotify, Apple Music, SoundCloud, Vimeo & more",
+      "defaultLayout": "embed",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "FORM",
+      "label": "Lead Form",
+      "category": "interactive",
+      "description": "Collect emails, bookings, or inquiries with instant CSV export",
+      "defaultLayout": "card",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "FILE_DOWNLOAD",
+      "label": "File Download",
+      "category": "interactive",
+      "description": "Share a private PDF, kit, audio file, or guide via signed downloads",
+      "defaultLayout": "card",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "COUNTDOWN",
+      "label": "Countdown",
+      "category": "interactive",
+      "description": "Live launch timer with optional post-launch button",
+      "defaultLayout": "card",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "ANNOUNCE",
+      "label": "Announcement",
+      "category": "interactive",
+      "description": "Highlight a drop or promo as a top banner, callout card, or dismissible popup",
+      "defaultLayout": "announce_card",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "FAQ",
+      "label": "FAQ Accordion",
+      "category": "showcase",
+      "description": "Zero-JS expandable Q&A list",
+      "defaultLayout": "accordion",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "TESTIMONIALS",
+      "label": "Testimonials",
+      "category": "showcase",
+      "description": "Client reviews and star ratings",
+      "defaultLayout": "cards",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "TIMELINE",
+      "label": "Timeline",
+      "category": "showcase",
+      "description": "Chronological milestones, roadmap, or release history",
+      "defaultLayout": "vertical",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "RESUME",
+      "label": "Experience / Resume",
+      "category": "showcase",
+      "description": "Structured roles, organizations, and career highlights",
+      "defaultLayout": "list",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "CALENDAR",
+      "label": "Events / Schedule",
+      "category": "showcase",
+      "description": "Upcoming shows, talks, drops, or workshops with ticket links",
+      "defaultLayout": "list",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "QUOTE",
+      "label": "Pull Quote",
+      "category": "showcase",
+      "description": "Editorial quote callout with attribution",
+      "defaultLayout": "card",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "MARQUEE",
+      "label": "Marquee Ticker",
+      "category": "showcase",
+      "description": "Reduced-motion-safe CSS scrolling ticker strip",
+      "defaultLayout": "strip",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "FOLDER",
+      "label": "Folder",
+      "category": "structure",
+      "description": "Collapsible collection grouping related links",
+      "defaultLayout": "accordion",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "DIVIDER",
+      "label": "Divider",
+      "category": "structure",
+      "description": "Subtle hairline section header or breathing space",
+      "defaultLayout": "line",
+      "liteSupported": false,
+      "available": true
+    },
+    {
+      "type": "INSTAGRAM",
+      "label": "Instagram Grid",
+      "category": "showcase",
+      "description": "Auto-synced Instagram Business media grid (Phase 4)",
+      "defaultLayout": "grid_3",
+      "liteSupported": false,
+      "available": false
+    }
+  ],
+  "linkLayouts": [
+    { "id": "button", "label": "Standard button", "group": "button" },
+    { "id": "button_caption", "label": "Button + caption", "group": "button" },
+    { "id": "caption_left", "label": "Left-aligned caption", "group": "button" },
+    { "id": "caption_centered", "label": "Centered headline", "group": "button" },
+    { "id": "thumbnail_basic", "label": "Thumbnail row", "group": "media" },
+    { "id": "thumbnail_highlight", "label": "Hero cover card", "group": "media" },
+    { "id": "button_image", "label": "Full-bleed image button", "group": "media" },
+    { "id": "grid_2", "label": "2-column grid", "group": "collection" },
+    { "id": "grid_3", "label": "3-column grid", "group": "collection" },
+    { "id": "carousel", "label": "Horizontal carousel", "group": "collection" },
+    { "id": "card_compact", "label": "Compact card", "group": "card" },
+    { "id": "card_callout", "label": "Accent callout card", "group": "card" },
+    { "id": "card_minimal", "label": "Minimal editorial row", "group": "card" },
+    { "id": "announce_banner", "label": "Announcement banner", "group": "announce" },
+    { "id": "announce_card", "label": "Announcement card", "group": "announce" },
+    { "id": "announce_popup", "label": "Announcement popup", "group": "announce" }
+  ]
+}

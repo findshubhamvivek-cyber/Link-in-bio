@@ -1,5 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { buildPathnameSlugRegex } from "@/config/slug-policy";
+import {
+  buildPathnameSlugRegex,
+  getSlugBoundsFromProcessEnv,
+} from "@/config/slug-policy";
 
 const APP_ONLY_PREFIXES = [
   "/login",
@@ -15,6 +18,9 @@ const SYSTEM_PREFIXES = [
   "/_e",
   "/bio",
   "/p",
+  "/q",
+  "/s",
+  "/custom-host",
   "/claim",
   "/support",
   "/pricing",
@@ -33,6 +39,34 @@ function stripPort(hostHeader: string | null): string {
 
 function matchesPrefix(pathname: string, prefixes: string[]): boolean {
   return prefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+}
+
+function buildPathnameSubrouteRegex(): RegExp {
+  const bounds = getSlugBoundsFromProcessEnv();
+  const innerMin = Math.max(0, bounds.minLength - 2);
+  const innerMax = Math.max(innerMin, bounds.maxLength - 2);
+  return new RegExp(
+    `^\\/([a-zA-Z0-9][a-zA-Z0-9_-]{${innerMin},${innerMax}}[a-zA-Z0-9])\\/([a-zA-Z0-9][a-zA-Z0-9-]{0,31})$`
+  );
+}
+
+function rewriteBioWithOptionalRscBypass(
+  request: NextRequest,
+  rewriteUrl: URL,
+  isRsc: boolean
+) {
+  if (isRsc) {
+    const forwardedHeaders = new Headers(request.headers);
+    forwardedHeaders.delete("rsc");
+    forwardedHeaders.set("x-ll-rsc-bypass", "1");
+    const response = NextResponse.rewrite(rewriteUrl, {
+      request: { headers: forwardedHeaders },
+    });
+    response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("X-RSC-Bypass", "1");
+    return response;
+  }
+  return NextResponse.rewrite(rewriteUrl);
 }
 
 export function proxy(request: NextRequest) {
@@ -81,18 +115,22 @@ export function proxy(request: NextRequest) {
     if (slugMatch?.[1]) {
       const rewriteUrl = request.nextUrl.clone();
       rewriteUrl.pathname = `/bio/${slugMatch[1].toLowerCase()}`;
-      if (isRsc) {
-        const forwardedHeaders = new Headers(request.headers);
-        forwardedHeaders.delete("rsc");
-        forwardedHeaders.set("x-ll-rsc-bypass", "1");
-        const response = NextResponse.rewrite(rewriteUrl, {
-          request: { headers: forwardedHeaders },
-        });
-        response.headers.set("Cache-Control", "private, no-store");
-        response.headers.set("X-RSC-Bypass", "1");
-        return response;
+      return rewriteBioWithOptionalRscBypass(request, rewriteUrl, isRsc);
+    }
+
+    const subrouteRegex = buildPathnameSubrouteRegex();
+    const subMatch = subrouteRegex.exec(pathname);
+    if (subMatch?.[1] && subMatch?.[2]) {
+      const slug = subMatch[1].toLowerCase();
+      const sub = subMatch[2].toLowerCase();
+      const rewriteUrl = request.nextUrl.clone();
+      if (sub === "vcf") {
+        rewriteUrl.pathname = `/bio/${slug}/vcf`;
+        return NextResponse.rewrite(rewriteUrl);
       }
-      return NextResponse.rewrite(rewriteUrl);
+      rewriteUrl.pathname = `/bio/${slug}`;
+      rewriteUrl.searchParams.set("tab", sub);
+      return rewriteBioWithOptionalRscBypass(request, rewriteUrl, isRsc);
     }
   }
 

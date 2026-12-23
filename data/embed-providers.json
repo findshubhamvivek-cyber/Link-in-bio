@@ -4,20 +4,71 @@
     "label": "YouTube",
     "frameOrigin": "https://www.youtube-nocookie.com",
     "sandbox": "allow-scripts allow-same-origin allow-presentation allow-popups",
-    "defaultAspectRatio": "16:9"
+    "defaultAspectRatio": "16:9",
+    "placeholder": "https://www.youtube.com/watch?v=..."
   },
   {
     "id": "spotify",
     "label": "Spotify",
     "frameOrigin": "https://open.spotify.com",
     "sandbox": "allow-scripts allow-same-origin allow-popups",
-    "defaultAspectRatio": "compact"
+    "defaultAspectRatio": "compact",
+    "placeholder": "https://open.spotify.com/track/..."
   },
   {
     "id": "vimeo",
     "label": "Vimeo",
     "frameOrigin": "https://player.vimeo.com",
     "sandbox": "allow-scripts allow-same-origin allow-presentation allow-popups",
-    "defaultAspectRatio": "16:9"
+    "defaultAspectRatio": "16:9",
+    "placeholder": "https://vimeo.com/123456789"
+  },
+  {
+    "id": "apple_music",
+    "label": "Apple Music",
+    "frameOrigin": "https://embed.music.apple.com",
+    "sandbox": "allow-scripts allow-same-origin allow-popups allow-forms",
+    "defaultAspectRatio": "tall",
+    "placeholder": "https://music.apple.com/us/album/..."
+  },
+  {
+    "id": "soundcloud",
+    "label": "SoundCloud",
+    "frameOrigin": "https://w.soundcloud.com",
+    "sandbox": "allow-scripts allow-same-origin allow-popups",
+    "defaultAspectRatio": "compact",
+    "placeholder": "https://soundcloud.com/artist/track"
+  },
+  {
+    "id": "twitch",
+    "label": "Twitch",
+    "frameOrigin": "https://player.twitch.tv",
+    "sandbox": "allow-scripts allow-same-origin allow-presentation allow-popups",
+    "defaultAspectRatio": "16:9",
+    "placeholder": "https://www.twitch.tv/channel"
+  },
+  {
+    "id": "tiktok",
+    "label": "TikTok",
+    "frameOrigin": "https://www.tiktok.com",
+    "sandbox": "allow-scripts allow-same-origin allow-popups",
+    "defaultAspectRatio": "tall",
+    "placeholder": "https://www.tiktok.com/@creator/video/..."
+  },
+  {
+    "id": "bandcamp",
+    "label": "Bandcamp",
+    "frameOrigin": "https://bandcamp.com",
+    "sandbox": "allow-scripts allow-same-origin allow-popups",
+    "defaultAspectRatio": "compact",
+    "placeholder": "https://bandcamp.com/EmbeddedPlayer/album=..."
+  },
+  {
+    "id": "audiomack",
+    "label": "Audiomack",
+    "frameOrigin": "https://audiomack.com",
+    "sandbox": "allow-scripts allow-same-origin allow-popups",
+    "defaultAspectRatio": "compact",
+    "placeholder": "https://audiomack.com/artist/song/title"
   }
 ]

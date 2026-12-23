@@ -3,7 +3,12 @@
 import { Copy, ImagePlus, Save, Ticket, Trash2 } from "lucide-react";
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import { Button, Card, Input, PillBadge, TextArea } from "@/components/ui/primitives";
-import type { ProfileSettings, SeoConfig, TrackingPixelsConfig } from "@/lib/schemas/bio";
+import type {
+  ProfileSettings,
+  SeoConfig,
+  TrackingPixelsConfig,
+  VcardConfig,
+} from "@/lib/schemas/bio";
 import type { StudioProfile, StudioUploadConfig } from "./types";
 
 interface SettingsPanelProps {
@@ -29,6 +34,7 @@ interface SettingsPanelProps {
   gaMeasurementIdValue: string;
   showShareButtonValue: boolean;
   showReportLinkValue: boolean;
+  vcardValue: VcardConfig;
   liteLinkIdsValue: string[];
   isSaving: boolean;
   isDeleting: boolean;
@@ -42,6 +48,7 @@ interface SettingsPanelProps {
   onSeoChange: (next: Partial<SeoConfig>) => void;
   onTrackingPixelsChange: (next: Partial<TrackingPixelsConfig>) => void;
   onSettingsChange: (next: Partial<ProfileSettings>) => void;
+  onVcardChange: (next: Partial<VcardConfig>) => void;
   onToggleLiteLink: (blockId: string) => void;
   onSaveProfile: (event: FormEvent<HTMLFormElement>) => void;
   onAvatarChange: (event: ChangeEvent<HTMLInputElement>) => void;
@@ -69,6 +76,7 @@ export function SettingsPanel({
   gaMeasurementIdValue,
   showShareButtonValue,
   showReportLinkValue,
+  vcardValue,
   liteLinkIdsValue,
   isSaving,
   isDeleting,
@@ -82,6 +90,7 @@ export function SettingsPanel({
   onSeoChange,
   onTrackingPixelsChange,
   onSettingsChange,
+  onVcardChange,
   onToggleLiteLink,
   onSaveProfile,
   onAvatarChange,
@@ -295,6 +304,101 @@ export function SettingsPanel({
               />
             </label>
           </div>
+        </Card>
+
+        <Card className={`space-y-4 p-6 ${isLiteMode ? "opacity-65" : ""}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold tracking-[-0.02em]">
+                Digital business card (vCard .vcf)
+              </h3>
+              <p className="text-xs text-[var(--color-ink-secondary)]">
+                Add a 1-tap &ldquo;Save contact&rdquo; button on your page serving{" "}
+                <span className="font-mono">/{profile.slug}/vcf</span>.
+              </p>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold">
+              <input
+                type="checkbox"
+                disabled={isLiteMode}
+                checked={Boolean(vcardValue.enabled)}
+                onChange={(e) => onVcardChange({ enabled: e.target.checked })}
+                className="h-4 w-4 accent-[var(--color-brand)]"
+              />
+              Enable vCard
+            </label>
+          </div>
+
+          {vcardValue.enabled ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input
+                disabled={isLiteMode}
+                placeholder="Full name (defaults to Display name)"
+                value={vcardValue.fullName ?? ""}
+                onChange={(e) =>
+                  onVcardChange({ fullName: e.target.value.trim() || undefined })
+                }
+              />
+              <Input
+                disabled={isLiteMode}
+                placeholder="Company / Studio"
+                value={vcardValue.organization ?? ""}
+                onChange={(e) =>
+                  onVcardChange({ organization: e.target.value.trim() || undefined })
+                }
+              />
+              <Input
+                disabled={isLiteMode}
+                placeholder="Job title / Role"
+                value={vcardValue.jobTitle ?? ""}
+                onChange={(e) =>
+                  onVcardChange({ jobTitle: e.target.value.trim() || undefined })
+                }
+              />
+              <Input
+                type="email"
+                disabled={isLiteMode}
+                placeholder="Contact email"
+                value={vcardValue.email ?? ""}
+                onChange={(e) =>
+                  onVcardChange({ email: e.target.value.trim() || undefined })
+                }
+              />
+              <Input
+                disabled={isLiteMode}
+                placeholder="Phone (e.g. +91 98765 43210)"
+                value={vcardValue.phone ?? ""}
+                onChange={(e) =>
+                  onVcardChange({ phone: e.target.value.trim() || undefined })
+                }
+              />
+              <Input
+                type="url"
+                disabled={isLiteMode}
+                placeholder="Website https://..."
+                value={vcardValue.website ?? ""}
+                onChange={(e) =>
+                  onVcardChange({ website: e.target.value.trim() || undefined })
+                }
+              />
+              <Input
+                disabled={isLiteMode}
+                placeholder="City / Location"
+                value={vcardValue.location ?? ""}
+                onChange={(e) =>
+                  onVcardChange({ location: e.target.value.trim() || undefined })
+                }
+              />
+              <Input
+                disabled={isLiteMode}
+                placeholder="Short contact note"
+                value={vcardValue.note ?? ""}
+                onChange={(e) =>
+                  onVcardChange({ note: e.target.value.trim() || undefined })
+                }
+              />
+            </div>
+          ) : null}
         </Card>
 
         <Card className={`space-y-4 p-6 ${isLiteMode ? "opacity-65" : ""}`}>

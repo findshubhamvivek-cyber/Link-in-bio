@@ -24,12 +24,19 @@ import { ProfileRenderer } from "@/components/bio/profile-renderer";
 import { Button, Card, Input, PillBadge, TextArea } from "@/components/ui/primitives";
 import { authClient } from "@/lib/auth-client";
 import type { EmbedProviderSpec } from "@/lib/renderer/embeds";
-import type { SocialPlatformOption, ThemePreset } from "@/lib/renderer/presets";
+import type {
+  BlockCatalogEntry,
+  LinkLayoutOption,
+  ShaderPresetOption,
+  SocialPlatformOption,
+  ThemePreset,
+} from "@/lib/renderer/presets";
 import type {
   ProfileSettings,
   SeoConfig,
   ThemeConfig,
   TrackingPixelsConfig,
+  VcardConfig,
 } from "@/lib/schemas/bio";
 import { useTRPC } from "@/trpc/client";
 import { AnalyticsPanel } from "./analytics-panel";
@@ -40,7 +47,9 @@ import {
   type CreateBlockPayload,
   type UpdateBlockPayload,
 } from "./block-editor-panel";
+import { FormSubmissionsDrawer } from "./form-submissions-drawer";
 import { SettingsPanel } from "./settings-panel";
+import { TabsAndTrashBar } from "./tabs-and-trash-bar";
 import type { StudioBlock, StudioTab } from "./types";
 
 interface WorkspaceStudioProps {
@@ -59,7 +68,11 @@ interface WorkspaceStudioProps {
   liteMaxLinks: number;
   slugMinLength: number;
   couponPrefix: string;
+  maxTabsPerProfile: number;
   themePresets: ThemePreset[];
+  shaderPresets: ShaderPresetOption[];
+  blockCatalog: BlockCatalogEntry[];
+  linkLayouts: LinkLayoutOption[];
   socialPlatforms: SocialPlatformOption[];
   embedProviders: EmbedProviderSpec[];
 }
@@ -72,7 +85,11 @@ export function WorkspaceStudio({
   liteMaxLinks,
   slugMinLength,
   couponPrefix,
+  maxTabsPerProfile,
   themePresets,
+  shaderPresets,
+  blockCatalog,
+  linkLayouts,
   socialPlatforms,
   embedProviders,
 }: WorkspaceStudioProps) {
@@ -88,6 +105,10 @@ export function WorkspaceStudio({
 
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
+  const [selectedContentTabId, setSelectedContentTabId] = useState<string | null>(null);
+  const [openFormSubmissionsBlockId, setOpenFormSubmissionsBlockId] = useState<string | null>(
+    null
+  );
   const [showCreateProfile, setShowCreateProfile] = useState(false);
   const [previewViewport, setPreviewViewport] = useState<"mobile" | "desktop">("mobile");
   const [previewModeOverride, setPreviewModeOverride] = useState<"FULL" | "LITE" | null>(
@@ -98,6 +119,11 @@ export function WorkspaceStudio({
 
   const activeProfileQuery = useQuery({
     ...trpc.profile.byId.queryOptions({ profileId: activeProfileId ?? "" }),
+    enabled: Boolean(activeProfileId),
+  });
+
+  const formCountsQuery = useQuery({
+    ...trpc.form.countsByProfile.queryOptions({ profileId: activeProfileId ?? "" }),
     enabled: Boolean(activeProfileId),
   });
 
@@ -124,6 +150,7 @@ export function WorkspaceStudio({
   const [trackingPixelsDraft, setTrackingPixelsDraft] =
     useState<TrackingPixelsConfig | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<ProfileSettings | null>(null);
+  const [vcardDraft, setVcardDraft] = useState<VcardConfig | null>(null);
   const [liteLinkIdsDraft, setLiteLinkIdsDraft] = useState<string[] | null>(null);
   const [settingsMessage, setSettingsMessage] = useState<string | null>(null);
   const [avatarUploading, setAvatarUploading] = useState(false);
@@ -148,10 +175,13 @@ export function WorkspaceStudio({
     setSeoDraft(null);
     setTrackingPixelsDraft(null);
     setSettingsDraft(null);
+    setVcardDraft(null);
     setLiteLinkIdsDraft(null);
     setSettingsMessage(null);
     setBlockError(null);
     setOptimisticBlocks(null);
+    setSelectedContentTabId(null);
+    setOpenFormSubmissionsBlockId(null);
   }
 
   const createProfileMutation = useMutation(
@@ -239,6 +269,12 @@ export function WorkspaceStudio({
     trpc.upload.requestPresignedUrl.mutationOptions()
   );
   const confirmUploadMutation = useMutation(trpc.upload.confirmUpload.mutationOptions());
+  const requestFilePresignedMutation = useMutation(
+    trpc.upload.requestFilePresignedUrl.mutationOptions()
+  );
+  const confirmFileUploadMutation = useMutation(
+    trpc.upload.confirmFileUpload.mutationOptions()
+  );
 
   const createBlockMutation = useMutation(
     trpc.block.create.mutationOptions({
@@ -292,6 +328,9 @@ export function WorkspaceStudio({
           await queryClient.invalidateQueries({
             queryKey: trpc.profile.byId.queryKey({ profileId: activeProfileId }),
           });
+          await queryClient.invalidateQueries({
+            queryKey: trpc.block.listTrash.queryKey({ profileId: activeProfileId }),
+          });
         }
       },
     })
@@ -314,6 +353,33 @@ export function WorkspaceStudio({
       uploadId: presigned.uploadId,
     });
     return { uploadId: presigned.uploadId, publicUrl: presigned.publicUrl };
+  }
+
+  async function uploadPrivateFileAsset(
+    file: File
+  ): Promise<{ uploadId: string; filename: string; size: number; mime: string }> {
+    const presigned = await requestFilePresignedMutation.mutateAsync({
+      filename: file.name,
+      mime: file.type || "application/octet-stream",
+      size: file.size,
+    });
+    const putResponse = await fetch(presigned.uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+      body: file,
+    });
+    if (!putResponse.ok) {
+      throw new Error(`File upload failed with status ${putResponse.status}`);
+    }
+    const confirmed = await confirmFileUploadMutation.mutateAsync({
+      uploadId: presigned.uploadId,
+    });
+    return {
+      uploadId: confirmed.uploadId,
+      filename: confirmed.filename,
+      size: confirmed.size,
+      mime: confirmed.mime,
+    };
   }
 
   async function handleSignOut() {
@@ -380,6 +446,7 @@ export function WorkspaceStudio({
         seo: seoDraft ?? activeProfile.seo,
         trackingPixels: trackingPixelsDraft ?? activeProfile.trackingPixels,
         settings: settingsDraft ?? activeProfile.settings,
+        vcardConfig: vcardDraft ?? activeProfile.vcardConfig,
         liteLinkIds: liteLinkIdsDraft ?? activeProfile.liteLinkIds,
       });
       setEditSlugDraft(null);
@@ -388,6 +455,7 @@ export function WorkspaceStudio({
       setSeoDraft(null);
       setTrackingPixelsDraft(null);
       setSettingsDraft(null);
+      setVcardDraft(null);
       setLiteLinkIdsDraft(null);
       setSettingsMessage("Settings saved.");
     } catch (error) {
@@ -510,8 +578,12 @@ export function WorkspaceStudio({
     trackingPixelsDraft ?? activeProfile?.trackingPixels ?? {};
   const effectiveSettings = settingsDraft ??
     activeProfile?.settings ?? { showShareButton: true, showReportLink: true };
+  const effectiveVcard: VcardConfig = vcardDraft ??
+    activeProfile?.vcardConfig ?? { enabled: false };
   const effectiveLiteLinkIds = liteLinkIdsDraft ?? activeProfile?.liteLinkIds ?? [];
   const effectiveBlocks = (optimisticBlocks ?? activeProfile?.blocks ?? []) as StudioBlock[];
+  const effectiveTabs = activeProfile?.tabs ?? [];
+  const isProPlan = workspaceData?.workspace.plan === "PRO";
   const previewMode =
     previewModeOverride ?? (workspaceData?.accessMode === "LITE" ? "LITE" : "FULL");
 
@@ -934,23 +1006,51 @@ export function WorkspaceStudio({
                     </div>
                   </Card>
                 ) : (
-                  <BlockEditorPanel
-                    slug={activeProfile.slug}
-                    blocks={effectiveBlocks}
-                    activeTheme={effectiveTheme}
-                    socialPlatforms={socialPlatforms}
-                    embedProviders={embedProviders}
-                    uploadConfig={uploadConfig}
-                    isCreating={createBlockMutation.isPending}
-                    isUpdating={updateBlockMutation.isPending}
-                    isDeleting={deleteBlockMutation.isPending}
-                    blockError={blockError}
-                    onCreateBlock={handleCreateBlock}
-                    onUpdateBlock={handleUpdateBlock}
-                    onReorderBlocks={handleReorderBlocks}
-                    onDeleteBlock={(blockId) => deleteBlockMutation.mutate({ blockId })}
-                    onUploadThumbnail={uploadImageAsset}
-                  />
+                  <>
+                    <TabsAndTrashBar
+                      profileId={activeProfile.id}
+                      profileSlug={activeProfile.slug}
+                      tabs={effectiveTabs}
+                      trashCount={activeProfile.trashCount ?? 0}
+                      maxTabs={maxTabsPerProfile}
+                      isProPlan={isProPlan}
+                      selectedTabId={selectedContentTabId}
+                      onSelectTabId={setSelectedContentTabId}
+                    />
+                    {openFormSubmissionsBlockId ? (
+                      <FormSubmissionsDrawer
+                        blockId={openFormSubmissionsBlockId}
+                        profileId={activeProfile.id}
+                        onClose={() => setOpenFormSubmissionsBlockId(null)}
+                      />
+                    ) : null}
+                    <BlockEditorPanel
+                      slug={activeProfile.slug}
+                      blocks={effectiveBlocks}
+                      tabs={effectiveTabs}
+                      selectedTabId={selectedContentTabId}
+                      activeTheme={effectiveTheme}
+                      blockCatalog={blockCatalog}
+                      linkLayouts={linkLayouts}
+                      socialPlatforms={socialPlatforms}
+                      embedProviders={embedProviders}
+                      formSubmissionCounts={formCountsQuery.data ?? {}}
+                      uploadConfig={uploadConfig}
+                      isCreating={createBlockMutation.isPending}
+                      isUpdating={updateBlockMutation.isPending}
+                      isDeleting={deleteBlockMutation.isPending}
+                      blockError={blockError}
+                      onCreateBlock={handleCreateBlock}
+                      onUpdateBlock={handleUpdateBlock}
+                      onReorderBlocks={handleReorderBlocks}
+                      onDeleteBlock={(blockId) => deleteBlockMutation.mutate({ blockId })}
+                      onOpenFormSubmissions={(blockId) =>
+                        setOpenFormSubmissionsBlockId(blockId)
+                      }
+                      onUploadThumbnail={uploadImageAsset}
+                      onUploadPrivateFile={uploadPrivateFileAsset}
+                    />
+                  </>
                 )
               ) : null}
 
@@ -981,6 +1081,7 @@ export function WorkspaceStudio({
                   <AppearancePanel
                     theme={effectiveTheme}
                     presets={themePresets}
+                    shaderPresets={shaderPresets}
                     isDirty={themeDraft !== null}
                     isSaving={updateProfileMutation.isPending}
                     message={themeMessage}
@@ -1032,6 +1133,7 @@ export function WorkspaceStudio({
                   gaMeasurementIdValue={effectiveTrackingPixels.gaMeasurementId ?? ""}
                   showShareButtonValue={effectiveSettings.showShareButton}
                   showReportLinkValue={effectiveSettings.showReportLink}
+                  vcardValue={effectiveVcard}
                   liteLinkIdsValue={effectiveLiteLinkIds}
                   isSaving={updateProfileMutation.isPending}
                   isDeleting={deleteProfileMutation.isPending}
@@ -1049,6 +1151,7 @@ export function WorkspaceStudio({
                   onSettingsChange={(patch) =>
                     setSettingsDraft({ ...effectiveSettings, ...patch })
                   }
+                  onVcardChange={(patch) => setVcardDraft({ ...effectiveVcard, ...patch })}
                   onToggleLiteLink={(blockId) => {
                     const current = effectiveLiteLinkIds;
                     const next = current.includes(blockId)
@@ -1168,7 +1271,10 @@ export function WorkspaceStudio({
                         liteLinkIds: effectiveLiteLinkIds,
                         showShareButton: effectiveSettings.showShareButton,
                         showReportLink: effectiveSettings.showReportLink,
+                        vcardEnabled: effectiveVcard.enabled,
                       }}
+                      tabs={effectiveTabs}
+                      allowDirectTabUrls={isProPlan}
                       blocks={effectiveBlocks}
                       mode={previewMode}
                       appName={appName}

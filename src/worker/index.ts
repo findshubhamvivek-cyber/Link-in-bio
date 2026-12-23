@@ -11,6 +11,7 @@ import {
   sweepPendingNotifications,
 } from "@/lib/billing/lifecycle";
 import { reconcileAllDodoSubscriptions } from "@/lib/billing/webhooks";
+import { purgeExpiredTrashedBlocks } from "@/lib/blocks/trash-cleanup";
 import { flushDirtyCacheTags } from "@/lib/cache/purge-batcher";
 import { purgeExpiredDeletedAccounts } from "@/lib/compliance/hard-delete";
 import { recycleExpiredProspects } from "@/lib/growth/prospect-cleanup";
@@ -25,6 +26,7 @@ import {
   getAnalyticsFlushQueue,
   getAnalyticsPartitionsQueue,
   getBillingReconcileQueue,
+  getBlockTrashCleanupQueue,
   getBullConnectionConfig,
   getCachePurgeQueue,
   getEntitlementLifecycleQueue,
@@ -134,6 +136,14 @@ async function startWorker() {
     { connection, concurrency: 1 }
   );
 
+  const blockTrashCleanupWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.BLOCK_TRASH_CLEANUP,
+    async () => {
+      await purgeExpiredTrashedBlocks();
+    },
+    { connection, concurrency: 1 }
+  );
+
   await Promise.all([
     getCachePurgeQueue().upsertJobScheduler(
       "cloudflare-purge-batcher",
@@ -180,6 +190,11 @@ async function startWorker() {
       { every: env.SAFE_BROWSING_CHECK_INTERVAL_SECONDS * 1000 },
       { name: "check-own-domains", data: { trigger: "scheduled" } }
     ),
+    getBlockTrashCleanupQueue().upsertJobScheduler(
+      "block-trash-cleanup-daily",
+      { every: env.BLOCK_TRASH_CLEANUP_INTERVAL_SECONDS * 1000 },
+      { name: "purge-expired-trashed-blocks", data: { trigger: "scheduled" } }
+    ),
   ]);
 
   const allWorkers = [
@@ -194,6 +209,7 @@ async function startWorker() {
     billingReconcileWorker,
     accountHardDeleteWorker,
     safeBrowsingWorker,
+    blockTrashCleanupWorker,
   ];
 
   for (const worker of allWorkers) {

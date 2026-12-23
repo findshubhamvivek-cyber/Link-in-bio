@@ -193,6 +193,24 @@ const serverEnvSchema = z.object({
   LEGAL_GRIEVANCE_OFFICER_EMAIL: z.string().email(),
   LEGAL_JURISDICTION: z.string().min(1).default("India"),
   SENTRY_DSN: optionalNonEmpty,
+
+  // Release v1.1 Phase 1: Blocks, Tabs, Trash, Forms & Private File Downloads
+  S3_PRIVATE_BUCKET: optionalNonEmpty,
+  BLOCK_TRASH_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+  BLOCK_TRASH_CLEANUP_INTERVAL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(60)
+    .max(604800)
+    .default(86400),
+  UPLOAD_FILE_MAX_BYTES: z.coerce.number().int().positive().default(8_388_608),
+  UPLOAD_FILE_PRESIGN_GET_TTL_SECONDS: z.coerce.number().int().min(10).max(600).default(60),
+  RATE_LIMIT_FORM_MAX: z.coerce.number().int().positive().default(10),
+  RATE_LIMIT_FORM_WINDOW_SECONDS: z.coerce.number().int().positive().default(300),
+  RATE_LIMIT_FILE_DOWNLOAD_MAX: z.coerce.number().int().positive().default(30),
+  RATE_LIMIT_FILE_DOWNLOAD_WINDOW_SECONDS: z.coerce.number().int().positive().default(300),
+  MAX_TABS_PER_PROFILE: z.coerce.number().int().min(1).max(12).default(6),
+  FORM_SUBMISSION_RETENTION_DAYS: z.coerce.number().int().min(30).max(1825).default(365),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

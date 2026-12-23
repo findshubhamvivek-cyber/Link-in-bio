@@ -7,6 +7,7 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { randomUUID } from "node:crypto";
 import { getEnv } from "@/config/env";
+import { getDownloadFileTypes } from "@/lib/renderer/presets";
 
 const MIME_TO_EXT: Record<string, string> = {
   "image/jpeg": "jpg",
@@ -33,6 +34,25 @@ export function isStorageConfigured(): boolean {
       env.S3_SECRET_ACCESS_KEY &&
       env.S3_PUBLIC_BASE_URL
   );
+}
+
+export function isPrivateFileStorageConfigured(): boolean {
+  const env = getEnv();
+  return Boolean(
+    env.S3_ENDPOINT &&
+      (env.S3_PRIVATE_BUCKET || env.S3_BUCKET) &&
+      env.S3_ACCESS_KEY_ID &&
+      env.S3_SECRET_ACCESS_KEY
+  );
+}
+
+export function getPrivateFileBucket(): string {
+  const env = getEnv();
+  const bucket = env.S3_PRIVATE_BUCKET || env.S3_BUCKET;
+  if (!bucket) {
+    throw new Error("S3_PRIVATE_BUCKET or S3_BUCKET is not configured.");
+  }
+  return bucket;
 }
 
 export function getS3Client(): S3Client {
@@ -72,6 +92,22 @@ export function buildUploadObjectKey(
   };
 }
 
+export function sanitizeDownloadFilename(rawName: string, fallbackExt: string): string {
+  const stripped = rawName
+    .replaceAll("\\", "/")
+    .split("/")
+    .pop()
+    ?.replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/_{2,}/g, "_")
+    .replace(/^\.+/, "")
+    .slice(0, 120);
+
+  if (!stripped || stripped.length === 0) {
+    return `download.${fallbackExt}`;
+  }
+  return stripped.includes(".") ? stripped : `${stripped}.${fallbackExt}`;
+}
+
 export function validateUploadMetadata(input: { mime: string; size: number }): void {
   const env = getEnv();
   if (!env.UPLOAD_ALLOWED_MIME_TYPES.includes(input.mime)) {
@@ -82,6 +118,34 @@ export function validateUploadMetadata(input: { mime: string; size: number }): v
   if (!Number.isInteger(input.size) || input.size <= 0 || input.size > env.UPLOAD_MAX_BYTES) {
     throw new Error(`File size must be between 1 byte and ${env.UPLOAD_MAX_BYTES} bytes.`);
   }
+}
+
+export function validatePrivateFileMetadata(input: {
+  mime: string;
+  size: number;
+  filename: string;
+}): { ext: string; safeFilename: string } {
+  const env = getEnv();
+  const allowed = getDownloadFileTypes();
+  const matched = allowed.find((item) => item.mime === input.mime);
+  if (!matched) {
+    throw new Error(
+      `Unsupported downloadable file type "${input.mime}". Allowed: ${allowed.map((t) => t.ext.toUpperCase()).join(", ")}`
+    );
+  }
+  if (
+    !Number.isInteger(input.size) ||
+    input.size <= 0 ||
+    input.size > env.UPLOAD_FILE_MAX_BYTES
+  ) {
+    throw new Error(
+      `File size must be between 1 byte and ${env.UPLOAD_FILE_MAX_BYTES} bytes.`
+    );
+  }
+  return {
+    ext: matched.ext,
+    safeFilename: sanitizeDownloadFilename(input.filename, matched.ext),
+  };
 }
 
 export async function createPresignedPutUpload(input: {
@@ -127,9 +191,82 @@ export async function createPresignedPutUpload(input: {
   };
 }
 
-export function createR2StorageAdapter(client?: S3Client): ObjectStorageAdapter {
+export async function createPresignedPrivateFilePutUpload(input: {
+  workspaceId: string;
+  mime: string;
+  size: number;
+  filename: string;
+  uploadId?: string;
+  client?: S3Client;
+}): Promise<{
+  uploadId: string;
+  r2Key: string;
+  safeFilename: string;
+  uploadUrl: string;
+  expiresInSeconds: number;
+}> {
+  const { safeFilename } = validatePrivateFileMetadata({
+    mime: input.mime,
+    size: input.size,
+    filename: input.filename,
+  });
+
   const env = getEnv();
-  const bucket = env.S3_BUCKET;
+  const bucket = getPrivateFileBucket();
+  const uploadId = input.uploadId ?? randomUUID();
+  const key = `files/${input.workspaceId}/${uploadId}/${safeFilename}`;
+  const client = input.client ?? getS3Client();
+
+  const command = new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    ContentType: input.mime,
+    ContentLength: input.size,
+  });
+
+  const uploadUrl = await getSignedUrl(client, command, {
+    expiresIn: env.UPLOAD_PRESIGN_TTL_SECONDS,
+  });
+
+  return {
+    uploadId,
+    r2Key: key,
+    safeFilename,
+    uploadUrl,
+    expiresInSeconds: env.UPLOAD_PRESIGN_TTL_SECONDS,
+  };
+}
+
+export async function createPresignedPrivateFileGetUrl(input: {
+  r2Key: string;
+  filename: string;
+  mime?: string;
+  client?: S3Client;
+  expiresInSeconds?: number;
+}): Promise<{ downloadUrl: string; expiresInSeconds: number }> {
+  const env = getEnv();
+  const bucket = getPrivateFileBucket();
+  const client = input.client ?? getS3Client();
+  const ttl = input.expiresInSeconds ?? env.UPLOAD_FILE_PRESIGN_GET_TTL_SECONDS;
+  const safeName = sanitizeDownloadFilename(input.filename, "bin").replaceAll('"', "");
+
+  const command = new GetObjectCommand({
+    Bucket: bucket,
+    Key: input.r2Key,
+    ResponseContentDisposition: `attachment; filename="${safeName}"`,
+    ResponseContentType: input.mime || "application/octet-stream",
+  });
+
+  const downloadUrl = await getSignedUrl(client, command, { expiresIn: ttl });
+  return { downloadUrl, expiresInSeconds: ttl };
+}
+
+export function createR2StorageAdapter(
+  client?: S3Client,
+  bucketOverride?: string
+): ObjectStorageAdapter {
+  const env = getEnv();
+  const bucket = bucketOverride ?? env.S3_BUCKET;
   if (!bucket) {
     throw new Error("S3_BUCKET is not configured.");
   }

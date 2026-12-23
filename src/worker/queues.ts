@@ -13,6 +13,7 @@ export const QUEUE_NAMES = {
   BILLING_RECONCILE: "billing-reconcile",
   ACCOUNT_HARD_DELETE: "account-hard-delete",
   SAFE_BROWSING_CHECK: "safe-browsing-check",
+  BLOCK_TRASH_CLEANUP: "block-trash-cleanup",
 } as const;
 
 export interface ImageProcessingJobData {
@@ -148,6 +149,13 @@ export function getAccountHardDeleteQueue(): Queue<ScheduledTriggerJobData> {
 export function getSafeBrowsingCheckQueue(): Queue<ScheduledTriggerJobData> {
   return getOrCreateQueue<ScheduledTriggerJobData>(
     QUEUE_NAMES.SAFE_BROWSING_CHECK,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getBlockTrashCleanupQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.BLOCK_TRASH_CLEANUP,
     getScheduledQueueJobOptions(2)
   );
 }

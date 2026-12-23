@@ -28,5 +28,6 @@
   { "slug": "cdn", "reason": "system_route" },
   { "slug": "status", "reason": "system_route" },
   { "slug": "robots", "reason": "system_route" },
-  { "slug": "sitemap", "reason": "system_route" }
+  { "slug": "sitemap", "reason": "system_route" },
+  { "slug": "custom-host", "reason": "system_route" }
 ]
