@@ -1,0 +1,13 @@
+node_modules
+.next
+out
+build
+coverage
+_reference
+.git
+.github
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+*.log

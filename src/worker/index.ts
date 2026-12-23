@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { Worker } from "bullmq";
+import { getEnv } from "@/config/env";
 import { closeDb } from "@/db";
 import { logger } from "@/lib/logger";
 import { closeRedis } from "@/lib/redis";
@@ -14,6 +15,7 @@ import {
 } from "./queues";
 
 async function startWorker() {
+  const env = getEnv();
   const connection = getBullConnectionConfig();
 
   const imageWorker = new Worker<ImageProcessingJobData>(
@@ -22,7 +24,7 @@ async function startWorker() {
       logger.info({ jobId: job.id, uploadId: job.data.uploadId }, "Processing uploaded image");
       await processUploadedImage(job.data.uploadId);
     },
-    { connection, concurrency: 2 }
+    { connection, concurrency: env.WORKER_IMAGE_CONCURRENCY }
   );
 
   const linkScanWorker = new Worker<LinkScanJobData>(
@@ -31,7 +33,7 @@ async function startWorker() {
       logger.info({ jobId: job.id, blockId: job.data.blockId }, "Scanning block URL");
       await processLinkScanJob(job.data);
     },
-    { connection, concurrency: 5 }
+    { connection, concurrency: env.WORKER_LINK_SCAN_CONCURRENCY }
   );
 
   for (const worker of [imageWorker, linkScanWorker]) {
@@ -40,7 +42,14 @@ async function startWorker() {
     });
   }
 
-  logger.info("Linklease BullMQ worker started.");
+  logger.info(
+    {
+      app: env.APP_NAME,
+      imageConcurrency: env.WORKER_IMAGE_CONCURRENCY,
+      linkScanConcurrency: env.WORKER_LINK_SCAN_CONCURRENCY,
+    },
+    "BullMQ worker started"
+  );
 
   const shutdown = async (signal: string) => {
     logger.info({ signal }, "Shutting down BullMQ worker");

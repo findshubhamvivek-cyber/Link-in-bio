@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
+import { GET as authHttpGet } from "@/app/api/auth/[...all]/route";
 import { closeDb, getDb } from "@/db";
 import { adminAuditLog, profiles, users, workspaces } from "@/db/schema";
 import { getAuth } from "@/lib/auth";
@@ -23,7 +24,7 @@ describe("Phase 1: Auth, Verification & Admin 2FA", () => {
     await closeDb();
   });
 
-  it("signs up user, provisions 14-day TRIALING workspace, and lifts profile noindex on email verification", async () => {
+  it("signs up user, provisions 14-day TRIALING workspace, and lifts profile noindex via HTTP email verification redirect", async () => {
     const db = getDb();
     const auth = getAuth();
     const sentEmails: SendEmailInput[] = [];
@@ -32,7 +33,7 @@ describe("Phase 1: Auth, Verification & Admin 2FA", () => {
     const email = `${uniqueTestId("auth")}@example.com`;
     const signUpRes = await auth.api.signUpEmail({
       body: {
-        name: "Riya Test",
+        name: "Creator Test",
         email,
         password: "StrongPassword!2026",
       },
@@ -58,7 +59,7 @@ describe("Phase 1: Auth, Verification & Admin 2FA", () => {
         userOverride: {
           id: signUpRes.user.id,
           email,
-          name: "Riya Test",
+          name: "Creator Test",
           emailVerified: false,
           role: "USER",
           timezone: "UTC",
@@ -67,24 +68,26 @@ describe("Phase 1: Auth, Verification & Admin 2FA", () => {
       })
     );
 
-    const slug = uniqueTestId("riya").toLowerCase();
+    const slug = uniqueTestId("creator").toLowerCase();
     const createdProfile = await caller.profile.create({
       slug,
-      displayName: "Riya",
-      bio: "Fitness",
+      displayName: "Creator",
+      bio: "Bio",
     });
     expect(createdProfile.isNoindex).toBe(true);
 
-    // Extract real verification token from Better Auth email and verify
+    // Extract real verification link from Better Auth email and hit HTTP GET route handler
     const verifyMail = sentEmails.find((m) => m.to === email);
     expect(verifyMail).toBeDefined();
+    expect(verifyMail?.idempotencyKey).toMatch(/^verify-email:[^:]+:[0-9a-f]{24}$/);
     const urlMatch = verifyMail?.text.match(/https?:\/\/\S+/);
     expect(urlMatch?.[0]).toBeTruthy();
 
-    const token = new URL(urlMatch![0]).searchParams.get("token");
-    expect(token).toBeTruthy();
-
-    await auth.api.verifyEmail({ query: { token: token! } });
+    const verifyUrl = new URL(urlMatch![0]);
+    verifyUrl.searchParams.set("callbackURL", "/dashboard");
+    const httpRes = await authHttpGet(new Request(verifyUrl.toString()));
+    expect(httpRes.status).toBe(302);
+    expect(httpRes.headers.get("Cache-Control")).toBe("private, no-store");
 
     const [updatedProfile] = await db
       .select({ isNoindex: profiles.isNoindex })

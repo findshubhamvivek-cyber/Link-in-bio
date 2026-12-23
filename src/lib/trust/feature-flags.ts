@@ -1,9 +1,8 @@
 import { eq } from "drizzle-orm";
+import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
 import { featureFlags } from "@/db/schema";
 import { getCacheRedis } from "@/lib/redis";
-
-const FLAG_CACHE_TTL_SECONDS = 60;
 
 export async function isFeatureEnabled(
   key: string,
@@ -25,9 +24,10 @@ export async function isFeatureEnabled(
     .limit(1);
 
   const enabled = Boolean(flag?.enabled);
+  const ttlSeconds = getEnv().FEATURE_FLAG_CACHE_TTL_SECONDS;
 
   try {
-    await getCacheRedis().set(cacheKey, enabled ? "1" : "0", "EX", FLAG_CACHE_TTL_SECONDS);
+    await getCacheRedis().set(cacheKey, enabled ? "1" : "0", "EX", ttlSeconds);
   } catch {
     // Ignore cache write errors
   }

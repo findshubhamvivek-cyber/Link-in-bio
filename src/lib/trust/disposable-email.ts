@@ -1,9 +1,8 @@
 import { eq } from "drizzle-orm";
+import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
 import { disposableEmailDomains } from "@/db/schema";
 import { getCacheRedis } from "@/lib/redis";
-
-const CACHE_TTL_SECONDS = 3600;
 
 export function extractEmailDomain(email: string): string | null {
   const trimmed = email.trim().toLowerCase();
@@ -39,9 +38,10 @@ export async function isDisposableEmail(
     .limit(1);
 
   const blocked = Boolean(match);
+  const ttlSeconds = getEnv().DISPOSABLE_DOMAIN_CACHE_TTL_SECONDS;
 
   try {
-    await getCacheRedis().set(cacheKey, blocked ? "1" : "0", "EX", CACHE_TTL_SECONDS);
+    await getCacheRedis().set(cacheKey, blocked ? "1" : "0", "EX", ttlSeconds);
   } catch {
     // Ignore cache write errors
   }

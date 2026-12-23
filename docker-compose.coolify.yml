@@ -12,11 +12,15 @@ services:
   web:
     image: ${WEB_IMAGE}
     restart: unless-stopped
-    mem_limit: 1024m
+    mem_limit: ${WEB_MEM_LIMIT:-1024m}
     env_file:
       - .env
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\"",
+        ]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -31,8 +35,8 @@ services:
   worker:
     image: ${WORKER_IMAGE}
     restart: unless-stopped
-    cpus: 1.0
-    mem_limit: 1024m
+    cpus: ${WORKER_CPUS:-1.0}
+    mem_limit: ${WORKER_MEM_LIMIT:-1024m}
     env_file:
       - .env
     depends_on:
@@ -46,15 +50,15 @@ services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
-    mem_limit: 2560m
+    mem_limit: ${POSTGRES_MEM_LIMIT:-2560m}
     command:
       - "postgres"
       - "-c"
-      - "shared_buffers=2GB"
+      - "shared_buffers=${POSTGRES_SHARED_BUFFERS:-2GB}"
       - "-c"
-      - "effective_cache_size=4GB"
+      - "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-4GB}"
       - "-c"
-      - "work_mem=16MB"
+      - "work_mem=${POSTGRES_WORK_MEM:-16MB}"
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -71,7 +75,16 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     mem_limit: 300m
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction", "--maxmemory", "256mb"]
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--maxmemory-policy",
+        "noeviction",
+        "--maxmemory",
+        "${REDIS_QUEUE_MAXMEMORY:-256mb}",
+      ]
     volumes:
       - redis_queue_data:/data
     healthcheck:
@@ -84,7 +97,18 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     mem_limit: 300m
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory-policy", "allkeys-lru", "--maxmemory", "256mb"]
+    command:
+      [
+        "redis-server",
+        "--save",
+        "",
+        "--appendonly",
+        "no",
+        "--maxmemory-policy",
+        "allkeys-lru",
+        "--maxmemory",
+        "${REDIS_CACHE_MAXMEMORY:-256mb}",
+      ]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s

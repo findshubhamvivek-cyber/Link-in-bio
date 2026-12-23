@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -13,8 +13,9 @@ export const metadata: Metadata = {
 };
 
 export default async function DashboardPage() {
+  const reqHeaders = await headers();
   const env = getEnv();
-  const session = await getAuth().api.getSession({ headers: await headers() });
+  const session = await getAuth().api.getSession({ headers: reqHeaders });
   if (!session?.user?.id) {
     redirect("/login");
   }
@@ -29,7 +30,7 @@ export default async function DashboardPage() {
       twoFactorEnabled: users.twoFactorEnabled,
     })
     .from(users)
-    .where(eq(users.id, session.user.id))
+    .where(and(eq(users.id, session.user.id), isNull(users.deletedAt)))
     .limit(1);
 
   if (!dbUser) {
@@ -42,6 +43,7 @@ export default async function DashboardPage() {
       appName={env.APP_NAME}
       publicBaseUrl={env.PUBLIC_URL}
       liteMaxLinks={env.LITE_MAX_LINKS}
+      slugMinLength={env.SLUG_MIN_LENGTH}
     />
   );
 }

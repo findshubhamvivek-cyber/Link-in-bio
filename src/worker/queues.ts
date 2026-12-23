@@ -23,6 +23,16 @@ export function getBullConnectionConfig() {
   };
 }
 
+function getDefaultQueueJobOptions() {
+  const env = getEnv();
+  return {
+    attempts: env.QUEUE_DEFAULT_ATTEMPTS,
+    backoff: { type: "exponential" as const, delay: env.QUEUE_BACKOFF_MS },
+    removeOnComplete: env.QUEUE_KEEP_COMPLETED,
+    removeOnFail: env.QUEUE_KEEP_FAILED,
+  };
+}
+
 let imageQueue: Queue<ImageProcessingJobData> | null = null;
 let linkScanQueue: Queue<LinkScanJobData> | null = null;
 
@@ -30,12 +40,7 @@ export function getImageProcessingQueue(): Queue<ImageProcessingJobData> {
   if (!imageQueue) {
     imageQueue = new Queue<ImageProcessingJobData>(QUEUE_NAMES.IMAGE_PROCESSING, {
       connection: getBullConnectionConfig(),
-      defaultJobOptions: {
-        attempts: 3,
-        backoff: { type: "exponential", delay: 2000 },
-        removeOnComplete: 500,
-        removeOnFail: 1000,
-      },
+      defaultJobOptions: getDefaultQueueJobOptions(),
     });
   }
   return imageQueue;
@@ -45,12 +50,7 @@ export function getLinkScanQueue(): Queue<LinkScanJobData> {
   if (!linkScanQueue) {
     linkScanQueue = new Queue<LinkScanJobData>(QUEUE_NAMES.LINK_SCAN, {
       connection: getBullConnectionConfig(),
-      defaultJobOptions: {
-        attempts: 3,
-        backoff: { type: "exponential", delay: 3000 },
-        removeOnComplete: 1000,
-        removeOnFail: 1000,
-      },
+      defaultJobOptions: getDefaultQueueJobOptions(),
     });
   }
   return linkScanQueue;

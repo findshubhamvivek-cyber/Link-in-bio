@@ -61,6 +61,7 @@ jobs:
       RESEND_API_URL: https://api.resend.com/emails
       EMAIL_FROM: Linklease <noreply@mail.linklease.co>
       TURNSTILE_VERIFY_URL: https://challenges.cloudflare.com/turnstile/v0/siteverify
+      TURNSTILE_SCRIPT_URL: https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit
       WEB_RISK_API_URL: https://webrisk.googleapis.com/v1/uris:search
 
     steps:

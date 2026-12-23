@@ -6,9 +6,11 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  ImagePlus,
   Link2,
   LogOut,
   Plus,
+  Save,
   Share2,
   Shield,
   Trash2,
@@ -16,7 +18,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useState, type ChangeEvent, type FormEvent } from "react";
 import { ProfileRenderer } from "@/components/bio/profile-renderer";
 import { Button, Card, Input, PillBadge, TextArea } from "@/components/ui/primitives";
 import { authClient } from "@/lib/auth-client";
@@ -35,6 +37,7 @@ interface WorkspaceStudioProps {
   appName: string;
   publicBaseUrl: string;
   liteMaxLinks: number;
+  slugMinLength: number;
 }
 
 export function WorkspaceStudio({
@@ -42,6 +45,7 @@ export function WorkspaceStudio({
   appName,
   publicBaseUrl,
   liteMaxLinks,
+  slugMinLength,
 }: WorkspaceStudioProps) {
   const router = useRouter();
   const trpc = useTRPC();
@@ -49,6 +53,7 @@ export function WorkspaceStudio({
 
   const workspaceQuery = useQuery(trpc.workspace.current.queryOptions());
   const profilesQuery = useQuery(trpc.profile.list.queryOptions());
+  const uploadConfigQuery = useQuery(trpc.upload.config.queryOptions());
 
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const activeProfileId = selectedProfileId ?? profilesQuery.data?.[0]?.id ?? null;
@@ -66,8 +71,26 @@ export function WorkspaceStudio({
 
   const slugCheckQuery = useQuery({
     ...trpc.profile.checkSlug.queryOptions({ slug: newSlug.trim() }),
-    enabled: newSlug.trim().length >= 3,
+    enabled: newSlug.trim().length >= slugMinLength,
   });
+
+  // Edit active profile draft overrides (derived from activeProfile without useEffect)
+  const [editSlugDraft, setEditSlugDraft] = useState<string | null>(null);
+  const [editDisplayNameDraft, setEditDisplayNameDraft] = useState<string | null>(null);
+  const [editBioDraft, setEditBioDraft] = useState<string | null>(null);
+  const [editProfileMessage, setEditProfileMessage] = useState<string | null>(null);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+
+  const activeProfile = activeProfileQuery.data;
+  const editSlug = editSlugDraft ?? activeProfile?.slug ?? "";
+  const editDisplayName = editDisplayNameDraft ?? activeProfile?.displayName ?? "";
+  const editBio = editBioDraft ?? activeProfile?.bio ?? "";
+
+  function resetEditDrafts() {
+    setEditSlugDraft(null);
+    setEditDisplayNameDraft(null);
+    setEditBioDraft(null);
+  }
 
   // Add block state
   const [blockType, setBlockType] = useState<"LINK" | "SOCIALS" | "TEXT">("LINK");
@@ -94,6 +117,8 @@ export function WorkspaceStudio({
         setNewDisplayName("");
         setNewBio("");
         setProfileError(null);
+        resetEditDrafts();
+        setEditProfileMessage(null);
         await queryClient.invalidateQueries({ queryKey: trpc.profile.list.queryKey() });
         await queryClient.invalidateQueries({ queryKey: trpc.workspace.current.queryKey() });
         setSelectedProfileId(created.id);
@@ -101,6 +126,40 @@ export function WorkspaceStudio({
       onError: (err) => setProfileError(err.message),
     })
   );
+
+  const updateProfileMutation = useMutation(
+    trpc.profile.update.mutationOptions({
+      onSuccess: async (updated) => {
+        resetEditDrafts();
+        setEditProfileMessage("Profile updated.");
+        await queryClient.invalidateQueries({ queryKey: trpc.profile.list.queryKey() });
+        if (updated) {
+          await queryClient.invalidateQueries({
+            queryKey: trpc.profile.byId.queryKey({ profileId: updated.id }),
+          });
+        }
+      },
+      onError: (err) => setEditProfileMessage(err.message),
+    })
+  );
+
+  const deleteProfileMutation = useMutation(
+    trpc.profile.delete.mutationOptions({
+      onSuccess: async () => {
+        resetEditDrafts();
+        setEditProfileMessage(null);
+        setSelectedProfileId(null);
+        await queryClient.invalidateQueries({ queryKey: trpc.profile.list.queryKey() });
+        await queryClient.invalidateQueries({ queryKey: trpc.workspace.current.queryKey() });
+      },
+      onError: (err) => setEditProfileMessage(err.message),
+    })
+  );
+
+  const requestPresignedMutation = useMutation(
+    trpc.upload.requestPresignedUrl.mutationOptions()
+  );
+  const confirmUploadMutation = useMutation(trpc.upload.confirmUpload.mutationOptions());
 
   const createBlockMutation = useMutation(
     trpc.block.create.mutationOptions({
@@ -159,6 +218,56 @@ export function WorkspaceStudio({
       displayName: newDisplayName.trim(),
       bio: newBio.trim(),
     });
+  }
+
+  function handleUpdateProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activeProfile) return;
+    setEditProfileMessage(null);
+    updateProfileMutation.mutate({
+      profileId: activeProfile.id,
+      slug: editSlug.trim(),
+      displayName: editDisplayName.trim(),
+      bio: editBio.trim(),
+    });
+  }
+
+  async function handleAvatarFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !activeProfile) return;
+
+    setAvatarUploading(true);
+    setEditProfileMessage(null);
+
+    try {
+      const presigned = await requestPresignedMutation.mutateAsync({
+        mime: file.type,
+        size: file.size,
+      });
+
+      const putResponse = await fetch(presigned.uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Type": file.type },
+        body: file,
+      });
+
+      if (!putResponse.ok) {
+        throw new Error(`Upload failed with status ${putResponse.status}`);
+      }
+
+      await confirmUploadMutation.mutateAsync({ uploadId: presigned.uploadId });
+      await updateProfileMutation.mutateAsync({
+        profileId: activeProfile.id,
+        avatarUploadId: presigned.uploadId,
+      });
+    } catch (err) {
+      setEditProfileMessage(
+        err instanceof Error ? err.message : "Could not upload avatar image."
+      );
+    } finally {
+      setAvatarUploading(false);
+    }
   }
 
   function handleAddBlock(event: FormEvent<HTMLFormElement>) {
@@ -239,7 +348,7 @@ export function WorkspaceStudio({
   }
 
   const workspaceData = workspaceQuery.data;
-  const activeProfile = activeProfileQuery.data;
+  const uploadConfig = uploadConfigQuery.data;
   const liveProfilePath = activeProfile ? `/${activeProfile.slug}` : null;
 
   return (
@@ -251,7 +360,10 @@ export function WorkspaceStudio({
               href="/"
               className="inline-flex items-center gap-2.5 text-base font-bold tracking-[-0.025em]"
             >
-              <span className="h-2.5 w-2.5 rounded-full bg-[var(--color-brand)]" aria-hidden="true" />
+              <span
+                className="h-2.5 w-2.5 rounded-full bg-[var(--color-brand)]"
+                aria-hidden="true"
+              />
               <span>{appName}</span>
             </Link>
 
@@ -371,7 +483,11 @@ export function WorkspaceStudio({
                       <button
                         key={profile.id}
                         type="button"
-                        onClick={() => setSelectedProfileId(profile.id)}
+                        onClick={() => {
+                          resetEditDrafts();
+                          setEditProfileMessage(null);
+                          setSelectedProfileId(profile.id);
+                        }}
                         className={`rounded-full border px-4 py-2 text-sm font-semibold transition-all cursor-pointer ${
                           isSelected
                             ? "border-[var(--color-ink)] bg-[var(--color-ink)] text-white"
@@ -385,6 +501,118 @@ export function WorkspaceStudio({
                 </div>
               ) : null}
 
+              {activeProfile ? (
+                <form
+                  onSubmit={handleUpdateProfile}
+                  className="mt-6 space-y-4 border-t border-[var(--color-border)] pt-6"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-sm font-semibold">Profile details</p>
+                    <label
+                      className={`inline-flex items-center gap-2 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                        uploadConfig?.configured
+                          ? "cursor-pointer hover:bg-[var(--color-surface)]"
+                          : "cursor-not-allowed opacity-60"
+                      }`}
+                      title={
+                        uploadConfig?.configured
+                          ? "Upload avatar image"
+                          : "Configure Cloudflare R2 credentials in .env to enable direct image uploads"
+                      }
+                    >
+                      <ImagePlus className="h-3.5 w-3.5 text-[var(--color-brand)]" />
+                      <span>{avatarUploading ? "Uploading..." : "Upload avatar"}</span>
+                      <input
+                        type="file"
+                        className="sr-only"
+                        accept={uploadConfig?.allowedMimeTypes.join(",") ?? "image/*"}
+                        disabled={!uploadConfig?.configured || avatarUploading}
+                        onChange={handleAvatarFileChange}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="edit-slug"
+                        className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+                      >
+                        Handle
+                      </label>
+                      <Input
+                        id="edit-slug"
+                        placeholder="Handle"
+                        value={editSlug}
+                        onChange={(e) => setEditSlugDraft(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="edit-name"
+                        className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+                      >
+                        Display name
+                      </label>
+                      <Input
+                        id="edit-name"
+                        placeholder="Display name"
+                        value={editDisplayName}
+                        onChange={(e) => setEditDisplayNameDraft(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="edit-bio"
+                      className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+                    >
+                      Short bio
+                    </label>
+                    <TextArea
+                      id="edit-bio"
+                      rows={2}
+                      placeholder="Short bio or tagline"
+                      value={editBio}
+                      onChange={(e) => setEditBioDraft(e.target.value)}
+                    />
+                  </div>
+
+                  {editProfileMessage ? (
+                    <p className="text-xs text-[var(--color-ink-secondary)]">
+                      {editProfileMessage}
+                    </p>
+                  ) : null}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={updateProfileMutation.isPending}
+                    >
+                      <Save className="h-4 w-4" />
+                      {updateProfileMutation.isPending ? "Saving..." : "Save changes"}
+                    </Button>
+
+                    <Button
+                      type="button"
+                      variant="danger"
+                      size="sm"
+                      disabled={deleteProfileMutation.isPending}
+                      onClick={() =>
+                        deleteProfileMutation.mutate({ profileId: activeProfile.id })
+                      }
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      Delete profile
+                    </Button>
+                  </div>
+                </form>
+              ) : null}
+
               {!workspaceData ||
               workspaceData.profileCount < workspaceData.workspace.profileLimit ? (
                 <form
@@ -394,17 +622,20 @@ export function WorkspaceStudio({
                   <p className="text-sm font-semibold">Create a profile</p>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
-                      <label htmlFor="new-slug" className="block text-xs font-medium text-[var(--color-ink-secondary)]">
+                      <label
+                        htmlFor="new-slug"
+                        className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+                      >
                         Handle
                       </label>
                       <Input
                         id="new-slug"
-                        placeholder="riyafit"
+                        placeholder="Desired handle"
                         value={newSlug}
                         onChange={(e) => setNewSlug(e.target.value)}
                         required
                       />
-                      {newSlug.trim().length >= 3 && slugCheckQuery.data ? (
+                      {newSlug.trim().length >= slugMinLength && slugCheckQuery.data ? (
                         <p
                           className={`text-xs ${
                             slugCheckQuery.data.valid
@@ -420,12 +651,15 @@ export function WorkspaceStudio({
                     </div>
 
                     <div className="space-y-1">
-                      <label htmlFor="new-name" className="block text-xs font-medium text-[var(--color-ink-secondary)]">
+                      <label
+                        htmlFor="new-name"
+                        className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+                      >
                         Display name
                       </label>
                       <Input
                         id="new-name"
-                        placeholder="Riya Sharma"
+                        placeholder="Display name"
                         value={newDisplayName}
                         onChange={(e) => setNewDisplayName(e.target.value)}
                         required
@@ -434,13 +668,16 @@ export function WorkspaceStudio({
                   </div>
 
                   <div className="space-y-1">
-                    <label htmlFor="new-bio" className="block text-xs font-medium text-[var(--color-ink-secondary)]">
+                    <label
+                      htmlFor="new-bio"
+                      className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+                    >
                       Short bio
                     </label>
                     <TextArea
                       id="new-bio"
                       rows={2}
-                      placeholder="Strength coach & mobility programs"
+                      placeholder="Short bio or tagline"
                       value={newBio}
                       onChange={(e) => setNewBio(e.target.value)}
                     />
@@ -506,7 +743,7 @@ export function WorkspaceStudio({
                       />
                       <Input
                         type="url"
-                        placeholder="https://example.com"
+                        placeholder="Destination URL (https://...)"
                         value={blockUrl}
                         onChange={(e) => setBlockUrl(e.target.value)}
                         required
@@ -542,7 +779,7 @@ export function WorkspaceStudio({
                       <Input
                         type="url"
                         className="sm:col-span-2"
-                        placeholder="https://instagram.com/handle"
+                        placeholder="Social profile URL (https://...)"
                         value={socialUrl}
                         onChange={(e) => setSocialUrl(e.target.value)}
                         required
@@ -666,7 +903,7 @@ export function WorkspaceStudio({
                       slug: activeProfile.slug,
                       displayName: activeProfile.displayName,
                       bio: activeProfile.bio,
-                      avatarUrl: null,
+                      avatarUrl: activeProfile.avatarUrl,
                       theme: activeProfile.theme,
                       liteLinkIds: activeProfile.liteLinkIds,
                       showShareButton: activeProfile.settings.showShareButton,

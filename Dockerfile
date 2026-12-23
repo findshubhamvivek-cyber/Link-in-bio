@@ -2,6 +2,7 @@
 
 FROM node:22-slim AS base
 ENV PNPM_HOME="/pnpm"
+ENV COREPACK_HOME="/pnpm/corepack"
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
 WORKDIR /app
@@ -16,10 +17,12 @@ COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN pnpm run build
 
-FROM base AS web
+FROM node:22-slim AS web
+WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
-RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 nextjs
+ENV HOME="/tmp"
+RUN groupadd --gid 1001 nodejs && useradd --uid 1001 --gid nodejs --home-dir /tmp --no-create-home nextjs
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
@@ -28,13 +31,15 @@ EXPOSE 3000
 ENV HOSTNAME="0.0.0.0"
 CMD ["node", "server.js"]
 
-FROM base AS worker
+FROM node:22-slim AS worker
+WORKDIR /app
 ENV NODE_ENV=production
-RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 worker
+ENV HOME="/tmp"
+RUN groupadd --gid 1001 nodejs && useradd --uid 1001 --gid nodejs --home-dir /tmp --no-create-home worker
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json tsconfig.json drizzle.config.ts ./
 COPY src ./src
 COPY data ./data
 COPY drizzle ./drizzle
 USER worker
-CMD ["pnpm", "run", "worker"]
+CMD ["./node_modules/.bin/tsx", "src/worker/index.ts"]

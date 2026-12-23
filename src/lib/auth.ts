@@ -4,6 +4,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
 import { twoFactor } from "better-auth/plugins";
 import { and, eq, ne } from "drizzle-orm";
+import { DESIGN_TOKENS } from "@/config/design-tokens";
 import { getEnv } from "@/config/env";
 import { getDb } from "@/db";
 import {
@@ -17,7 +18,9 @@ import {
   workspaces,
 } from "@/db/schema";
 import { sendEmail } from "@/lib/email";
+import { sha256Hex } from "@/lib/trust/crypto";
 import { isDisposableEmail } from "@/lib/trust/disposable-email";
+import { isFeatureEnabled } from "@/lib/trust/feature-flags";
 
 const MS_PER_DAY = 86_400_000;
 
@@ -27,6 +30,15 @@ function escapeHtml(value: string): string {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+function buildVerificationIdempotencyKey(userId: string, url: string): string {
+  try {
+    const token = new URL(url).searchParams.get("token") ?? url;
+    return `verify-email:${userId}:${sha256Hex(token).slice(0, 24)}`;
+  } catch {
+    return `verify-email:${userId}:${sha256Hex(url).slice(0, 24)}`;
+  }
 }
 
 function buildAuthInstance() {
@@ -62,8 +74,8 @@ function buildAuthInstance() {
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: false,
-      minPasswordLength: 8,
-      maxPasswordLength: 128,
+      minPasswordLength: env.AUTH_MIN_PASSWORD_LENGTH,
+      maxPasswordLength: env.AUTH_MAX_PASSWORD_LENGTH,
     },
     emailVerification: {
       sendOnSignUp: true,
@@ -76,12 +88,12 @@ function buildAuthInstance() {
           to: user.email,
           subject: `Verify your ${env.APP_NAME} email`,
           text: `Hi ${user.name || "there"}, verify your ${env.APP_NAME} email to index your public page: ${url}`,
-          html: `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #222222; max-width: 520px; margin: 0 auto; padding: 32px 24px;">
+          html: `<div style="font-family: ${DESIGN_TOKENS.fontSans}; color: ${DESIGN_TOKENS.ink}; max-width: 520px; margin: 0 auto; padding: 32px 24px;">
             <h1 style="font-size: 22px; font-weight: 600; margin: 0 0 12px;">Verify your email</h1>
-            <p style="font-size: 15px; line-height: 1.6; color: #6A6A6A; margin: 0 0 24px;">Hi ${safeName}, confirm your email address so your ${appName} page can be indexed by search engines.</p>
-            <a href="${safeUrl}" style="display: inline-block; background: #E05A47; color: #FFFFFF; text-decoration: none; font-weight: 600; padding: 12px 24px; border-radius: 999px;">Verify email address</a>
+            <p style="font-size: 15px; line-height: 1.6; color: ${DESIGN_TOKENS.inkSecondary}; margin: 0 0 24px;">Hi ${safeName}, confirm your email address so your ${appName} page can be indexed by search engines.</p>
+            <a href="${safeUrl}" style="display: inline-block; background: ${DESIGN_TOKENS.brand}; color: ${DESIGN_TOKENS.canvas}; text-decoration: none; font-weight: 600; padding: 12px 24px; border-radius: 999px;">Verify email address</a>
           </div>`,
-          idempotencyKey: `verify-email:${user.id}:${url.slice(-24)}`,
+          idempotencyKey: buildVerificationIdempotencyKey(user.id, url),
         });
       },
       afterEmailVerification: async (user) => {
@@ -124,6 +136,12 @@ function buildAuthInstance() {
       user: {
         create: {
           before: async (user) => {
+            const signupEnabled = await isFeatureEnabled("organic_signup_enabled", db);
+            if (!signupEnabled) {
+              throw new APIError("FORBIDDEN", {
+                message: "Self-serve signup is currently paused.",
+              });
+            }
             if (await isDisposableEmail(user.email, db)) {
               throw new APIError("BAD_REQUEST", {
                 message: "Disposable email addresses are not permitted.",

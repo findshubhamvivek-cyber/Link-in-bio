@@ -1,18 +1,23 @@
 import { ArrowRight, Layers, ShieldCheck, Zap } from "lucide-react";
 import Link from "next/link";
 import { headers } from "next/headers";
-import { clientEnv } from "@/config/client-env";
-import { getAuth } from "@/lib/auth";
 import { Card } from "@/components/ui/primitives";
+import { getEnv } from "@/config/env";
+import { getAuth } from "@/lib/auth";
+import { getInitials } from "@/lib/renderer/view-model";
 
 export default async function HomePage() {
+  const reqHeaders = await headers();
+  const env = getEnv();
   let signedIn = false;
   try {
-    const session = await getAuth().api.getSession({ headers: await headers() });
+    const session = await getAuth().api.getSession({ headers: reqHeaders });
     signedIn = Boolean(session?.user?.id);
   } catch {
     signedIn = false;
   }
+
+  const brandInitials = getInitials(env.APP_NAME);
 
   return (
     <div className="min-h-screen bg-[var(--color-canvas)] text-[var(--color-ink)]">
@@ -26,7 +31,7 @@ export default async function HomePage() {
               className="h-3 w-3 rounded-full bg-[var(--color-brand)]"
               aria-hidden="true"
             />
-            <span>{clientEnv.appName}</span>
+            <span>{env.APP_NAME}</span>
           </Link>
 
           <nav className="flex items-center gap-3" aria-label="Primary">
@@ -75,7 +80,9 @@ export default async function HomePage() {
                 href={signedIn ? "/dashboard" : "/signup"}
                 className="inline-flex h-12 items-center gap-2 rounded-full bg-[var(--color-brand)] px-7 text-[15px] font-semibold text-white shadow-[var(--shadow-pill)] transition-all hover:bg-[var(--color-brand-hover)] active:scale-[0.98]"
               >
-                {signedIn ? "Go to your workspace" : "Start your 14-day trial"}
+                {signedIn
+                  ? "Go to your workspace"
+                  : `Start your ${env.TRIAL_DURATION_DAYS}-day trial`}
                 <ArrowRight className="h-4 w-4" />
               </Link>
               {!signedIn ? (
@@ -96,7 +103,7 @@ export default async function HomePage() {
             <Card className="overflow-hidden p-8 shadow-[var(--shadow-elevated)]">
               <div className="flex flex-col items-center text-center">
                 <div className="grid h-16 w-16 place-items-center rounded-full border border-[var(--color-border)] bg-[var(--color-brand-tint)] text-lg font-bold text-[var(--color-brand-active)]">
-                  LL
+                  {brandInitials}
                 </div>
                 <p className="mt-4 text-lg font-bold tracking-[-0.02em]">Your Creator Page</p>
                 <p className="text-sm text-[var(--color-ink-secondary)]">
@@ -146,7 +153,7 @@ export default async function HomePage() {
           <div className="space-y-2.5">
             <Zap className="h-5 w-5 text-[var(--color-brand)]" />
             <h2 className="text-base font-semibold tracking-[-0.01em]">
-              Under 10 KB public pages
+              Lightweight plain-HTML pages
             </h2>
             <p className="text-sm leading-relaxed text-[var(--color-ink-secondary)]">
               Served as plain HTML from the edge without heavy client frameworks slowing down

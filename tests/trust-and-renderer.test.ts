@@ -1,7 +1,8 @@
+import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { closeDb, getDb } from "@/db";
-import { blocks, linkScans, profiles, workspaces } from "@/db/schema";
+import { abuseReports, blocks, linkScans, profiles, workspaces } from "@/db/schema";
 import { getAuth } from "@/lib/auth";
 import { closeRedis } from "@/lib/redis";
 import { PUBLIC_BIO_INLINE_SCRIPT } from "@/lib/renderer/html";
@@ -9,6 +10,7 @@ import { renderBioResponseForSlug } from "@/lib/renderer/serve-bio";
 import { checkRateLimit } from "@/lib/trust/rate-limit";
 import { verifyTurnstileToken } from "@/lib/trust/turnstile";
 import { isUnsafeVerdict, scanOutboundUrl } from "@/lib/trust/web-risk";
+import { proxy } from "@/proxy";
 import { createTRPCContext } from "@/server/trpc/init";
 import { createCaller } from "@/server/trpc/root";
 import { cleanupUsersByIds, ensureSeeded, uniqueTestId } from "./helpers";
@@ -195,5 +197,51 @@ describe("Phase 1: Trust Controls (Web Risk, Rate Limit, Turnstile) & Renderer v
     const suspendedRes = await renderBioResponseForSlug(slug, { db });
     expect(suspendedRes.status).toBe(451);
     expect(await suspendedRes.text()).toContain("This page is unavailable");
+
+    // 5. Public abuse report submission writes to abuse_reports
+    const publicCaller = createCaller(
+      await createTRPCContext({
+        headers: new Headers({ "x-forwarded-for": "203.0.113.10" }),
+        skipRateLimit: true,
+        userOverride: null,
+      })
+    );
+    const reportResult = await publicCaller.report.submit({
+      slug,
+      reason: "phishing_or_malware",
+      details: "Suspicious link",
+    });
+    const [savedReport] = await db
+      .select()
+      .from(abuseReports)
+      .where(eq(abuseReports.id, reportResult.reportId));
+    expect(savedReport?.profileId).toBe(profile.id);
+    expect(savedReport?.reason).toBe("phishing_or_malware");
+  });
+
+  it("enforces proxy.ts host routing between APP_HOST and PUBLIC_HOST", () => {
+    const appHost = process.env.APP_HOST!;
+    const publicHost = process.env.PUBLIC_HOST!;
+
+    const appRootRes = proxy(
+      new NextRequest(`https://${appHost}/`, { headers: { host: appHost } })
+    );
+    expect(appRootRes.status).toBe(307);
+    expect(appRootRes.headers.get("location")).toContain("/dashboard");
+
+    const publicLoginRes = proxy(
+      new NextRequest(`https://${publicHost}/login`, { headers: { host: publicHost } })
+    );
+    expect(publicLoginRes.status).toBe(307);
+    expect(publicLoginRes.headers.get("location")).toContain("/login");
+
+    const publicBioRewrite = proxy(
+      new NextRequest(`https://${publicHost}/CreatorHandle`, {
+        headers: { host: publicHost },
+      })
+    );
+    expect(publicBioRewrite.headers.get("x-middleware-rewrite")).toContain(
+      "/bio/creatorhandle"
+    );
   });
 });

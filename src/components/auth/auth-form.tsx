@@ -24,6 +24,9 @@ interface AuthFormProps {
   appName: string;
   googleEnabled: boolean;
   turnstileSiteKey: string;
+  turnstileScriptUrl: string;
+  minPasswordLength: number;
+  trialDurationDays: number;
 }
 
 export function AuthForm({
@@ -31,6 +34,9 @@ export function AuthForm({
   appName,
   googleEnabled,
   turnstileSiteKey,
+  turnstileScriptUrl,
+  minPasswordLength,
+  trialDurationDays,
 }: AuthFormProps) {
   const router = useRouter();
   const [name, setName] = useState("");
@@ -44,7 +50,7 @@ export function AuthForm({
   const turnstileRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!turnstileSiteKey || !turnstileRef.current) return;
+    if (!turnstileSiteKey || !turnstileScriptUrl || !turnstileRef.current) return;
 
     let widgetId: string | undefined;
     const mountWidget = () => {
@@ -60,7 +66,7 @@ export function AuthForm({
       mountWidget();
     } else {
       const script = document.createElement("script");
-      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.src = turnstileScriptUrl;
       script.async = true;
       script.defer = true;
       script.onload = mountWidget;
@@ -72,7 +78,7 @@ export function AuthForm({
         window.turnstile.remove(widgetId);
       }
     };
-  }, [turnstileSiteKey]);
+  }, [turnstileSiteKey, turnstileScriptUrl]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -209,7 +215,7 @@ export function AuthForm({
                 id="totp-code"
                 inputMode="numeric"
                 autoComplete="one-time-code"
-                placeholder="123456"
+                placeholder="6-digit code"
                 value={totpCode}
                 onChange={(e) => setTotpCode(e.target.value)}
                 required
@@ -237,7 +243,7 @@ export function AuthForm({
               </h1>
               <p className="text-sm text-[var(--color-ink-secondary)]">
                 {mode === "signup"
-                  ? "Start your 14-day free trial with no credit card."
+                  ? `Start your ${trialDurationDays}-day free trial with no credit card.`
                   : `Sign in to manage your ${appName} pages.`}
               </p>
             </div>
@@ -252,7 +258,7 @@ export function AuthForm({
                     id="auth-name"
                     type="text"
                     autoComplete="name"
-                    placeholder="Riya Sharma"
+                    placeholder="Full name"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     required
@@ -268,7 +274,7 @@ export function AuthForm({
                   id="auth-email"
                   type="email"
                   autoComplete="email"
-                  placeholder="you@example.com"
+                  placeholder="Email address"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
@@ -283,8 +289,8 @@ export function AuthForm({
                   id="auth-password"
                   type="password"
                   autoComplete={mode === "signup" ? "new-password" : "current-password"}
-                  placeholder="Minimum 8 characters"
-                  minLength={8}
+                  placeholder={`Minimum ${minPasswordLength} characters`}
+                  minLength={minPasswordLength}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required

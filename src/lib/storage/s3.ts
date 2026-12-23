@@ -151,7 +151,7 @@ export function createR2StorageAdapter(client?: S3Client): ObjectStorageAdapter 
           Key: key,
           Body: body,
           ContentType: contentType,
-          CacheControl: "public, max-age=31536000, immutable",
+          CacheControl: `public, max-age=${env.UPLOAD_IMMUTABLE_MAX_AGE_SECONDS}, immutable`,
         })
       );
       return buildPublicObjectUrl(key);

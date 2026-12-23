@@ -1,35 +1,55 @@
 import { and, eq, gt, ne } from "drizzle-orm";
+import { getEnv } from "@/config/env";
+import { buildAsciiSlugRegex, type SlugBounds } from "@/config/slug-policy";
 import { getDb, type Database } from "@/db";
 import { profiles, reservedSlugs, slugRedirects } from "@/db/schema";
 
-const ASCII_SLUG_REGEX = /^[a-z0-9](?:[a-z0-9_-]{1,38}[a-z0-9])$/;
 const NON_ASCII_REGEX = /[^\x20-\x7E]/;
 
 export type SlugValidationResult =
   | { valid: true; normalized: string }
-  | { valid: false; code: "INVALID_FORMAT" | "HOMOGLYPH_REJECTED" | "RESERVED" | "TAKEN" | "REDIRECT_LOCKED"; message: string };
+  | {
+      valid: false;
+      code:
+        | "INVALID_FORMAT"
+        | "HOMOGLYPH_REJECTED"
+        | "RESERVED"
+        | "TAKEN"
+        | "REDIRECT_LOCKED";
+      message: string;
+    };
 
 export function normalizeSlug(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
-export function validateSlugSyntax(raw: string): SlugValidationResult {
+export function validateSlugSyntax(
+  raw: string,
+  bounds?: SlugBounds
+): SlugValidationResult {
   const trimmed = raw.trim();
   if (NON_ASCII_REGEX.test(trimmed)) {
     return {
       valid: false,
       code: "HOMOGLYPH_REJECTED",
-      message: "Handle must contain only standard ASCII letters, numbers, hyphens, or underscores.",
+      message:
+        "Handle must contain only standard ASCII letters, numbers, hyphens, or underscores.",
     };
   }
 
+  const env = getEnv();
+  const effectiveBounds = bounds ?? {
+    minLength: env.SLUG_MIN_LENGTH,
+    maxLength: env.SLUG_MAX_LENGTH,
+  };
+  const regex = buildAsciiSlugRegex(effectiveBounds);
+
   const normalized = trimmed.toLowerCase();
-  if (!ASCII_SLUG_REGEX.test(normalized)) {
+  if (!regex.test(normalized)) {
     return {
       valid: false,
       code: "INVALID_FORMAT",
-      message:
-        "Handle must be 3 to 40 characters using lowercase letters, numbers, hyphens, or underscores, and start/end with a letter or number.",
+      message: `Handle must be ${effectiveBounds.minLength} to ${effectiveBounds.maxLength} characters using lowercase letters, numbers, hyphens, or underscores, and start/end with a letter or number.`,
     };
   }
 
@@ -83,7 +103,9 @@ export async function checkSlugAvailability(
   const [activeRedirect] = await db
     .select({ profileId: slugRedirects.profileId })
     .from(slugRedirects)
-    .where(and(eq(slugRedirects.oldSlug, normalized), gt(slugRedirects.expiresAt, new Date())))
+    .where(
+      and(eq(slugRedirects.oldSlug, normalized), gt(slugRedirects.expiresAt, new Date()))
+    )
     .limit(1);
 
   if (activeRedirect && activeRedirect.profileId !== options.excludeProfileId) {

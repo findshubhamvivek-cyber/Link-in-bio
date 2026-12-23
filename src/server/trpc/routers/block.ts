@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, max } from "drizzle-orm";
 import { z } from "zod";
 import { blocks, profiles } from "@/db/schema";
 import {
@@ -127,12 +127,16 @@ export const blockRouter = createTRPCRouter({
         }
       }
 
-      const existingCount = await ctx.db
-        .select({ id: blocks.id })
-        .from(blocks)
-        .where(eq(blocks.profileId, profile.id));
-
-      const orderKey = input.orderKey ?? String(existingCount.length + 1).padStart(6, "0");
+      let orderKey = input.orderKey;
+      if (!orderKey) {
+        const [maxRow] = await ctx.db
+          .select({ maxKey: max(blocks.orderKey) })
+          .from(blocks)
+          .where(eq(blocks.profileId, profile.id));
+        const parsedMax = Number.parseInt(maxRow?.maxKey ?? "0", 10);
+        const nextNumeric = Number.isFinite(parsedMax) && parsedMax >= 0 ? parsedMax + 1 : 1;
+        orderKey = String(nextNumeric).padStart(6, "0");
+      }
 
       const [created] = await ctx.db
         .insert(blocks)

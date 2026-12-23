@@ -1,5 +1,5 @@
 import { initTRPC, TRPCError } from "@trpc/server";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import superjson from "superjson";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
@@ -60,7 +60,7 @@ export async function createTRPCContext(options: {
       twoFactorEnabled: users.twoFactorEnabled,
     })
     .from(users)
-    .where(eq(users.id, session.user.id))
+    .where(and(eq(users.id, session.user.id), isNull(users.deletedAt)))
     .limit(1);
 
   return {

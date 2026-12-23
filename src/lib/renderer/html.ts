@@ -1,3 +1,4 @@
+import { DESIGN_TOKENS } from "@/config/design-tokens";
 import {
   buildProfileViewModel,
   SOCIAL_LABELS,
@@ -20,40 +21,52 @@ function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
+function buildNeutralCssVars(): string {
+  return [
+    `--ll-bg: ${DESIGN_TOKENS.canvas}`,
+    `--ll-surface: ${DESIGN_TOKENS.canvas}`,
+    `--ll-surface-subtle: ${DESIGN_TOKENS.surface}`,
+    `--ll-ink: ${DESIGN_TOKENS.ink}`,
+    `--ll-ink-muted: ${DESIGN_TOKENS.inkSecondary}`,
+    `--ll-accent: ${DESIGN_TOKENS.brand}`,
+    `--ll-border: ${DESIGN_TOKENS.border}`,
+    `--ll-border-strong: ${DESIGN_TOKENS.borderStrong}`,
+    `--ll-border-hover: ${DESIGN_TOKENS.borderHover}`,
+    `--ll-badge-bg: ${DESIGN_TOKENS.ink}`,
+    `--ll-badge-ink: ${DESIGN_TOKENS.canvas}`,
+    `--ll-font: ${DESIGN_TOKENS.fontSans}`,
+  ].join("; ");
+}
+
 function buildThemeCssVars(theme: ThemeConfig, mode: "FULL" | "LITE"): string {
   if (mode === "LITE") {
-    return [
-      "--ll-bg: #FFFFFF",
-      "--ll-surface: #FFFFFF",
-      "--ll-surface-subtle: #F7F7F7",
-      "--ll-ink: #222222",
-      "--ll-ink-muted: #6A6A6A",
-      "--ll-accent: #E05A47",
-      "--ll-border: #EBEBEB",
-      "--ll-font: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-    ].join("; ");
+    return buildNeutralCssVars();
   }
 
   const fontStack =
     theme.fontPair === "editorial"
-      ? "Georgia, 'Times New Roman', serif"
+      ? DESIGN_TOKENS.fontEditorial
       : theme.fontPair === "mono"
-        ? "ui-monospace, SFMono-Regular, Menlo, monospace"
-        : "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        ? DESIGN_TOKENS.fontMono
+        : DESIGN_TOKENS.fontSans;
 
   const bgValue =
     theme.backgroundMode === "solid" && /^#[0-9a-fA-F]{6}$/.test(theme.backgroundValue)
       ? theme.backgroundValue
-      : "#FFFFFF";
+      : DESIGN_TOKENS.canvas;
 
   return [
     `--ll-bg: ${bgValue}`,
     `--ll-surface: ${theme.surfaceColor}`,
-    "--ll-surface-subtle: #F7F7F7",
+    `--ll-surface-subtle: ${DESIGN_TOKENS.surface}`,
     `--ll-ink: ${theme.textColor}`,
     `--ll-ink-muted: ${theme.mutedTextColor}`,
     `--ll-accent: ${theme.accentColor}`,
     `--ll-border: ${theme.borderColor}`,
+    `--ll-border-strong: ${DESIGN_TOKENS.borderStrong}`,
+    `--ll-border-hover: ${DESIGN_TOKENS.borderHover}`,
+    `--ll-badge-bg: ${DESIGN_TOKENS.ink}`,
+    `--ll-badge-ink: ${DESIGN_TOKENS.canvas}`,
     `--ll-font: ${fontStack}`,
   ].join("; ");
 }
@@ -86,7 +99,7 @@ body{background:var(--ll-bg);color:var(--ll-ink);font-family:var(--ll-font);-web
 .ll-bio-empty{text-align:center;color:var(--ll-ink-muted);font-size:14px;padding:24px;border:1px dashed var(--ll-border);border-radius:16px}
 .ll-link-card{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 20px;text-decoration:none;color:var(--ll-ink);background:var(--ll-surface);border:1px solid var(--ll-border);transition:transform .16s ease,box-shadow .16s ease,border-color .16s ease}
 .ll-btn-shadow{box-shadow:0 4px 16px rgba(0,0,0,0.06)}
-.ll-btn-shadow:hover{transform:translateY(-1px);box-shadow:0 8px 24px rgba(0,0,0,0.10);border-color:#DDDDDD}
+.ll-btn-shadow:hover{transform:translateY(-1px);box-shadow:0 8px 24px rgba(0,0,0,0.10);border-color:var(--ll-border-strong)}
 .ll-btn-outline{background:transparent;border:1.5px solid var(--ll-ink)}
 .ll-btn-outline:hover{background:var(--ll-surface-subtle)}
 .ll-btn-flat{background:var(--ll-surface-subtle);border-color:transparent}
@@ -100,13 +113,13 @@ body{background:var(--ll-bg);color:var(--ll-ink);font-family:var(--ll-font);-web
 .ll-link-arrow{flex-shrink:0;color:var(--ll-accent);font-weight:600;font-size:16px}
 .ll-socials-row{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;padding:4px 0}
 .ll-social-pill{text-decoration:none;color:var(--ll-ink);background:var(--ll-surface-subtle);border:1px solid var(--ll-border);border-radius:999px;padding:8px 14px;font-size:13px;font-weight:600;transition:background .15s ease,border-color .15s ease}
-.ll-social-pill:hover{background:var(--ll-surface);border-color:#CCCCCC}
+.ll-social-pill:hover{background:var(--ll-surface);border-color:var(--ll-border-hover)}
 .ll-text-card{background:var(--ll-surface-subtle);border:1px solid var(--ll-border);border-radius:16px;padding:18px 20px}
 .ll-text-center{text-align:center}
 .ll-text-heading{margin:0 0 6px;font-size:16px;font-weight:600;letter-spacing:-0.01em}
 .ll-text-body{margin:0;font-size:14px;color:var(--ll-ink-muted);white-space:pre-wrap;line-height:1.6}
 .ll-bio-footer{margin-top:auto;padding-top:16px;display:flex;flex-direction:column;align-items:center;gap:12px}
-.ll-lite-badge{position:sticky;bottom:16px;display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:999px;background:#222222;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,0.16);transition:transform .15s ease}
+.ll-lite-badge{position:sticky;bottom:16px;display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:999px;background:var(--ll-badge-bg);color:var(--ll-badge-ink);text-decoration:none;font-size:13px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,0.16);transition:transform .15s ease}
 .ll-lite-badge:hover{transform:translateY(-1px)}
 .ll-lite-dot{width:8px;height:8px;border-radius:999px;background:var(--ll-accent)}
 .ll-report-link{font-size:12px;color:var(--ll-ink-muted);text-decoration:none}
@@ -230,14 +243,15 @@ ${reportMarkup}
 
 export function renderUnavailableHtml(appName: string): string {
   const safeApp = escapeHtml(appName);
+  const cssVars = buildNeutralCssVars();
   return `<!doctype html>
-<html lang="en">
+<html lang="en" style="${escapeHtml(cssVars)}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex, nofollow" />
 <title>Page unavailable | ${safeApp}</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#FFFFFF;color:#222222;padding:24px}.card{max-width:420px;text-align:center;padding:36px 28px;border:1px solid #EBEBEB;border-radius:20px;box-shadow:0 6px 20px rgba(0,0,0,0.06)}h1{margin:0 0 8px;font-size:22px;letter-spacing:-0.02em}p{margin:0;font-size:15px;color:#6A6A6A;line-height:1.6}</style>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:var(--ll-font);background:var(--ll-bg);color:var(--ll-ink);padding:24px}.card{max-width:420px;text-align:center;padding:36px 28px;border:1px solid var(--ll-border);border-radius:20px;box-shadow:0 6px 20px rgba(0,0,0,0.06)}h1{margin:0 0 8px;font-size:22px;letter-spacing:-0.02em}p{margin:0;font-size:15px;color:var(--ll-ink-muted);line-height:1.6}</style>
 </head>
 <body>
 <main class="card">

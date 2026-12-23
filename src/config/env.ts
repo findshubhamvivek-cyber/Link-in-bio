@@ -53,6 +53,8 @@ const serverEnvSchema = z.object({
 
   BETTER_AUTH_SECRET: z.string().min(32),
   BETTER_AUTH_URL: z.string().url(),
+  AUTH_MIN_PASSWORD_LENGTH: z.coerce.number().int().min(8).max(64).default(8),
+  AUTH_MAX_PASSWORD_LENGTH: z.coerce.number().int().min(16).max(256).default(128),
 
   GOOGLE_CLIENT_ID: optionalNonEmpty,
   GOOGLE_CLIENT_SECRET: optionalNonEmpty,
@@ -66,6 +68,7 @@ const serverEnvSchema = z.object({
 
   UPLOAD_MAX_BYTES: z.coerce.number().int().positive().default(5_242_880),
   UPLOAD_PRESIGN_TTL_SECONDS: z.coerce.number().int().positive().default(300),
+  UPLOAD_IMMUTABLE_MAX_AGE_SECONDS: z.coerce.number().int().positive().default(31_536_000),
   UPLOAD_ALLOWED_MIME_TYPES: csvList.default(["image/jpeg", "image/png", "image/webp", "image/avif"]),
   UPLOAD_VARIANT_WIDTHS: variantWidthsSchema.default([
     { name: "sm", width: 240 },
@@ -75,25 +78,32 @@ const serverEnvSchema = z.object({
   UPLOAD_WEBP_QUALITY: z.coerce.number().int().min(1).max(100).default(82),
 
   RESEND_API_KEY: optionalNonEmpty,
-  RESEND_API_URL: z.string().url().default("https://api.resend.com/emails"),
+  RESEND_API_URL: z.string().url(),
   EMAIL_FROM: z.string().min(3),
 
   TURNSTILE_SECRET_KEY: optionalNonEmpty,
-  TURNSTILE_VERIFY_URL: z.string().url().default("https://challenges.cloudflare.com/turnstile/v0/siteverify"),
+  TURNSTILE_VERIFY_URL: z.string().url(),
+  TURNSTILE_SCRIPT_URL: z.string().url(),
 
   WEB_RISK_API_KEY: optionalNonEmpty,
-  WEB_RISK_API_URL: z.string().url().default("https://webrisk.googleapis.com/v1/uris:search"),
+  WEB_RISK_API_URL: z.string().url(),
   WEB_RISK_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(86400),
+
+  DISPOSABLE_DOMAIN_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(3600),
+  FEATURE_FLAG_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(60),
 
   TRIAL_DURATION_DAYS: z.coerce.number().int().positive().default(14),
   DEFAULT_STARTER_PROFILE_LIMIT: z.coerce.number().int().positive().default(1),
   DEFAULT_PRO_PROFILE_LIMIT: z.coerce.number().int().positive().default(5),
+  SLUG_MIN_LENGTH: z.coerce.number().int().min(2).max(20).default(3),
+  SLUG_MAX_LENGTH: z.coerce.number().int().min(10).max(80).default(40),
   SLUG_REDIRECT_TTL_DAYS: z.coerce.number().int().positive().default(90),
   LITE_MAX_LINKS: z.coerce.number().int().positive().default(5),
 
   PUBLIC_CACHE_MAX_AGE_SECONDS: z.coerce.number().int().nonnegative().default(86400),
   PUBLIC_CACHE_SWR_SECONDS: z.coerce.number().int().nonnegative().default(86400),
   PUBLIC_CACHE_SIE_SECONDS: z.coerce.number().int().nonnegative().default(86400),
+  PUBLIC_NOT_FOUND_CACHE_SECONDS: z.coerce.number().int().nonnegative().default(60),
 
   RATE_LIMIT_AUTH_MAX: z.coerce.number().int().positive().default(10),
   RATE_LIMIT_AUTH_WINDOW_SECONDS: z.coerce.number().int().positive().default(60),
@@ -101,6 +111,15 @@ const serverEnvSchema = z.object({
   RATE_LIMIT_API_WINDOW_SECONDS: z.coerce.number().int().positive().default(60),
   RATE_LIMIT_UPLOAD_MAX: z.coerce.number().int().positive().default(20),
   RATE_LIMIT_UPLOAD_WINDOW_SECONDS: z.coerce.number().int().positive().default(300),
+  RATE_LIMIT_REPORT_MAX: z.coerce.number().int().positive().default(5),
+  RATE_LIMIT_REPORT_WINDOW_SECONDS: z.coerce.number().int().positive().default(900),
+
+  WORKER_IMAGE_CONCURRENCY: z.coerce.number().int().positive().default(2),
+  WORKER_LINK_SCAN_CONCURRENCY: z.coerce.number().int().positive().default(5),
+  QUEUE_DEFAULT_ATTEMPTS: z.coerce.number().int().positive().default(3),
+  QUEUE_BACKOFF_MS: z.coerce.number().int().positive().default(2000),
+  QUEUE_KEEP_COMPLETED: z.coerce.number().int().positive().default(500),
+  QUEUE_KEEP_FAILED: z.coerce.number().int().positive().default(1000),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

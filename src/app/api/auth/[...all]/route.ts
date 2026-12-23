@@ -9,20 +9,28 @@ import { verifyTurnstileToken } from "@/lib/trust/turnstile";
 const TURNSTILE_PROTECTED_PATHS = [
   "/api/auth/sign-up/email",
   "/api/auth/sign-in/email",
+  "/api/auth/forget-password",
 ];
 
 function getHandlers() {
   return toNextJsHandler(getAuth());
 }
 
-export async function GET(request: Request) {
-  const { GET: authGet } = getHandlers();
-  const response = await authGet(request);
-  response.headers.set("Cache-Control", "private, no-store");
-  return response;
+/**
+ * Clone response headers safely so immutable Response.redirect() objects
+ * (e.g. GET /api/auth/verify-email and OAuth callbacks) never throw TypeError.
+ */
+function withNoStoreHeader(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set("Cache-Control", "private, no-store");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
-export async function POST(request: Request) {
+async function enforceAuthRateLimit(request: Request): Promise<Response | null> {
   const env = getEnv();
   const clientIp = extractClientIp(request.headers);
 
@@ -48,6 +56,20 @@ export async function POST(request: Request) {
     );
   }
 
+  return null;
+}
+
+export async function GET(request: Request) {
+  const { GET: authGet } = getHandlers();
+  const response = await authGet(request);
+  return withNoStoreHeader(response);
+}
+
+export async function POST(request: Request) {
+  const limited = await enforceAuthRateLimit(request);
+  if (limited) return limited;
+
+  const clientIp = extractClientIp(request.headers);
   const pathname = new URL(request.url).pathname;
   if (TURNSTILE_PROTECTED_PATHS.some((protectedPath) => pathname.endsWith(protectedPath))) {
     const turnstileToken = request.headers.get("x-turnstile-token");
@@ -65,6 +87,26 @@ export async function POST(request: Request) {
 
   const { POST: authPost } = getHandlers();
   const response = await authPost(request);
-  response.headers.set("Cache-Control", "private, no-store");
-  return response;
+  return withNoStoreHeader(response);
+}
+
+export async function PUT(request: Request) {
+  const limited = await enforceAuthRateLimit(request);
+  if (limited) return limited;
+  const { PUT: authPut } = getHandlers();
+  return withNoStoreHeader(await authPut(request));
+}
+
+export async function PATCH(request: Request) {
+  const limited = await enforceAuthRateLimit(request);
+  if (limited) return limited;
+  const { PATCH: authPatch } = getHandlers();
+  return withNoStoreHeader(await authPatch(request));
+}
+
+export async function DELETE(request: Request) {
+  const limited = await enforceAuthRateLimit(request);
+  if (limited) return limited;
+  const { DELETE: authDelete } = getHandlers();
+  return withNoStoreHeader(await authDelete(request));
 }

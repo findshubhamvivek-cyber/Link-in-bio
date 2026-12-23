@@ -9,6 +9,15 @@ import { getImageProcessingQueue } from "@/worker/queues";
 import { createTRPCRouter, protectedProcedure } from "../init";
 
 export const uploadRouter = createTRPCRouter({
+  config: protectedProcedure.query(() => {
+    const env = getEnv();
+    return {
+      configured: isStorageConfigured(),
+      maxBytes: env.UPLOAD_MAX_BYTES,
+      allowedMimeTypes: env.UPLOAD_ALLOWED_MIME_TYPES,
+    };
+  }),
+
   requestPresignedUrl: protectedProcedure
     .input(
       z.object({

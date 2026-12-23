@@ -67,7 +67,7 @@ export async function renderBioResponseForSlug(
       status: 404,
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "public, s-maxage=60",
+        "Cache-Control": `public, s-maxage=${env.PUBLIC_NOT_FOUND_CACHE_SECONDS}`,
       },
     });
   }
@@ -97,7 +97,7 @@ export async function renderBioResponseForSlug(
       status: 404,
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "public, s-maxage=60",
+        "Cache-Control": `public, s-maxage=${env.PUBLIC_NOT_FOUND_CACHE_SECONDS}`,
         "X-Robots-Tag": "noindex, nofollow",
       },
     });

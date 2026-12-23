@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DESIGN_TOKENS } from "@/config/design-tokens";
 
 const hexColorSchema = z
   .string()
@@ -16,12 +17,12 @@ export const themeSchemaV1 = z.object({
   v: z.literal(1),
   headerLayout: z.enum(["classic", "banner"]).default("classic"),
   backgroundMode: z.enum(["solid", "gradient", "image"]).default("solid"),
-  backgroundValue: z.string().min(1).max(500).default("#FFFFFF"),
-  surfaceColor: hexColorSchema.default("#FFFFFF"),
-  textColor: hexColorSchema.default("#222222"),
-  mutedTextColor: hexColorSchema.default("#6A6A6A"),
-  accentColor: hexColorSchema.default("#E05A47"),
-  borderColor: hexColorSchema.default("#EBEBEB"),
+  backgroundValue: z.string().min(1).max(500).default(DESIGN_TOKENS.canvas),
+  surfaceColor: hexColorSchema.default(DESIGN_TOKENS.canvas),
+  textColor: hexColorSchema.default(DESIGN_TOKENS.ink),
+  mutedTextColor: hexColorSchema.default(DESIGN_TOKENS.inkSecondary),
+  accentColor: hexColorSchema.default(DESIGN_TOKENS.brand),
+  borderColor: hexColorSchema.default(DESIGN_TOKENS.border),
   buttonStyle: z.enum(["flat", "outline", "shadow"]).default("shadow"),
   buttonRadius: z.enum(["md", "lg", "pill"]).default("lg"),
   fontPair: z.enum(["jakarta", "editorial", "mono"]).default("jakarta"),

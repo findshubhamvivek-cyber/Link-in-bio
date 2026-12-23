@@ -11,8 +11,9 @@ export const metadata: Metadata = {
 };
 
 export default async function LoginPage() {
+  const reqHeaders = await headers();
   const env = getEnv();
-  const session = await getAuth().api.getSession({ headers: await headers() });
+  const session = await getAuth().api.getSession({ headers: reqHeaders });
   if (session?.user?.id) {
     redirect("/dashboard");
   }
@@ -23,6 +24,9 @@ export default async function LoginPage() {
       appName={env.APP_NAME}
       googleEnabled={Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET)}
       turnstileSiteKey={clientEnv.turnstileSiteKey}
+      turnstileScriptUrl={env.TURNSTILE_SCRIPT_URL}
+      minPasswordLength={env.AUTH_MIN_PASSWORD_LENGTH}
+      trialDurationDays={env.TRIAL_DURATION_DAYS}
     />
   );
 }

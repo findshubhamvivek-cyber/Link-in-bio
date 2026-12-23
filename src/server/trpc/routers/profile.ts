@@ -2,7 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { and, asc, count, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getEnv } from "@/config/env";
-import { blocks, profiles, slugRedirects } from "@/db/schema";
+import { blocks, profiles, slugRedirects, uploads } from "@/db/schema";
 import {
   createDefaultTheme,
   migrateBlockData,
@@ -16,44 +16,61 @@ import { createTRPCRouter, protectedProcedure } from "../init";
 
 const MS_PER_DAY = 86_400_000;
 
+function resolveAvatarUrl(
+  avatar: { publicUrl: string; variants: Record<string, { publicUrl: string }> } | null
+): string | null {
+  if (!avatar) return null;
+  return avatar.variants?.sm?.publicUrl ?? avatar.publicUrl ?? null;
+}
+
 export const profileRouter = createTRPCRouter({
   list: protectedProcedure.query(async ({ ctx }) => {
     const rows = await ctx.db
-      .select()
+      .select({
+        profile: profiles,
+        avatar: uploads,
+      })
       .from(profiles)
+      .leftJoin(uploads, eq(uploads.id, profiles.avatarUploadId))
       .where(eq(profiles.workspaceId, ctx.workspace.id))
       .orderBy(asc(profiles.createdAt));
 
-    return rows.map((row) => ({
-      ...row,
-      theme: migrateTheme(row.theme),
+    return rows.map(({ profile, avatar }) => ({
+      ...profile,
+      avatarUrl: resolveAvatarUrl(avatar),
+      theme: migrateTheme(profile.theme),
     }));
   }),
 
   byId: protectedProcedure
     .input(z.object({ profileId: z.string().uuid() }))
     .query(async ({ ctx, input }) => {
-      const [profile] = await ctx.db
-        .select()
+      const [row] = await ctx.db
+        .select({
+          profile: profiles,
+          avatar: uploads,
+        })
         .from(profiles)
+        .leftJoin(uploads, eq(uploads.id, profiles.avatarUploadId))
         .where(
           and(eq(profiles.id, input.profileId), eq(profiles.workspaceId, ctx.workspace.id))
         )
         .limit(1);
 
-      if (!profile) {
+      if (!row) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Profile not found." });
       }
 
       const profileBlocks = await ctx.db
         .select()
         .from(blocks)
-        .where(eq(blocks.profileId, profile.id))
+        .where(eq(blocks.profileId, row.profile.id))
         .orderBy(asc(blocks.orderKey), asc(blocks.createdAt));
 
       return {
-        ...profile,
-        theme: migrateTheme(profile.theme),
+        ...row.profile,
+        avatarUrl: resolveAvatarUrl(row.avatar),
+        theme: migrateTheme(row.profile.theme),
         blocks: profileBlocks.map((block) => ({
           ...block,
           data: migrateBlockData(block.type, block.data),
@@ -64,7 +81,7 @@ export const profileRouter = createTRPCRouter({
   checkSlug: protectedProcedure
     .input(
       z.object({
-        slug: z.string().min(1).max(60),
+        slug: z.string().min(1).max(80),
         excludeProfileId: z.string().uuid().optional(),
       })
     )
@@ -78,7 +95,7 @@ export const profileRouter = createTRPCRouter({
   create: protectedProcedure
     .input(
       z.object({
-        slug: z.string().min(3).max(40),
+        slug: z.string().min(2).max(80),
         displayName: z.string().trim().min(1).max(80),
         bio: z.string().trim().max(300).default(""),
       })
@@ -126,9 +143,10 @@ export const profileRouter = createTRPCRouter({
     .input(
       z.object({
         profileId: z.string().uuid(),
-        slug: z.string().min(3).max(40).optional(),
+        slug: z.string().min(2).max(80).optional(),
         displayName: z.string().trim().min(1).max(80).optional(),
         bio: z.string().trim().max(300).optional(),
+        avatarUploadId: z.string().uuid().nullable().optional(),
         theme: themeSchemaV1.optional(),
         seo: seoConfigSchema.optional(),
         settings: profileSettingsSchema.optional(),
@@ -146,6 +164,26 @@ export const profileRouter = createTRPCRouter({
 
       if (!existing) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Profile not found." });
+      }
+
+      if (input.avatarUploadId) {
+        const [ownedUpload] = await ctx.db
+          .select({ id: uploads.id })
+          .from(uploads)
+          .where(
+            and(
+              eq(uploads.id, input.avatarUploadId),
+              eq(uploads.workspaceId, ctx.workspace.id)
+            )
+          )
+          .limit(1);
+
+        if (!ownedUpload) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Avatar upload does not belong to this workspace.",
+          });
+        }
       }
 
       let nextSlug = existing.slug;
@@ -196,6 +234,10 @@ export const profileRouter = createTRPCRouter({
             slug: nextSlug,
             displayName: input.displayName ?? existing.displayName,
             bio: input.bio ?? existing.bio,
+            avatarUploadId:
+              input.avatarUploadId !== undefined
+                ? input.avatarUploadId
+                : existing.avatarUploadId,
             theme: input.theme ?? existing.theme,
             seo: input.seo ?? existing.seo,
             settings: input.settings ?? existing.settings,
