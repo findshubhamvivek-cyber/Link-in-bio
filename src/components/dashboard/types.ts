@@ -4,6 +4,7 @@ import type {
   BlockType,
   CustomStyles,
   ProfileSettings,
+  PublicGateSummary,
   SeoConfig,
   ThemeConfig,
   TrackingPixelsConfig,
@@ -44,6 +45,9 @@ export interface StudioBlock {
   fileMeta?: StudioFileMeta | null;
   data: BlockData;
   customStyles: CustomStyles | null;
+  gate?: PublicGateSummary | null;
+  publishAt?: Date | string | null;
+  unpublishAt?: Date | string | null;
   orderKey: string;
   isHidden: boolean;
 }

@@ -20,12 +20,14 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   ArrowDown,
   ArrowUp,
+  CalendarClock,
   Eye,
   EyeOff,
   Folder,
   GripVertical,
   ImagePlus,
   Inbox,
+  Lock,
   Pencil,
   Plus,
   Save,
@@ -42,6 +44,7 @@ import type {
 } from "@/lib/renderer/presets";
 import type {
   AnnounceBlockData,
+  BlockGateInput,
   BlockType,
   CountdownBlockData,
   CustomStyles,
@@ -73,6 +76,31 @@ const BLOCK_CATEGORIES = [
   { id: "structure", label: "Structure" },
 ] as const;
 
+const GATEABLE_TYPES = new Set<BlockType>(["LINK", "FILE_DOWNLOAD"]);
+
+function toDatetimeLocalValue(value: Date | string | null | undefined): string {
+  if (!value) return "";
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function fromDatetimeLocalValue(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString();
+}
+
+function formatGateBadgeText(gate: NonNullable<StudioBlock["gate"]>): string {
+  if (gate.type === "password") return "Password gate";
+  if (gate.type === "age") return `${gate.minAge ?? 18}+ gate`;
+  if (gate.type === "confirmation") return "Confirm gate";
+  return "Lead gate";
+}
+
 export interface CreateBlockPayload {
   tabId?: string | null;
   parentFolderId?: string | null;
@@ -83,6 +111,9 @@ export interface CreateBlockPayload {
   thumbnailUploadId?: string | null;
   fileUploadId?: string | null;
   data: unknown;
+  gateConfig?: BlockGateInput | null;
+  publishAt?: string | null;
+  unpublishAt?: string | null;
 }
 
 export interface UpdateBlockPayload {
@@ -96,6 +127,9 @@ export interface UpdateBlockPayload {
   parentFolderId?: string | null;
   data?: unknown;
   customStyles?: CustomStyles | null;
+  gateConfig?: BlockGateInput | null;
+  publishAt?: string | null;
+  unpublishAt?: string | null;
   isHidden?: boolean;
 }
 
@@ -206,6 +240,33 @@ function BlockEditForm({
   const [customRadius, setCustomRadius] = useState<"md" | "lg" | "pill" | "">(
     block.customStyles?.radius ?? ""
   );
+
+  // Schedule visibility state (local datetime inputs converted to UTC ISO on save)
+  const [publishAtLocal, setPublishAtLocal] = useState(() =>
+    toDatetimeLocalValue(block.publishAt)
+  );
+  const [unpublishAtLocal, setUnpublishAtLocal] = useState(() =>
+    toDatetimeLocalValue(block.unpublishAt)
+  );
+
+  // Content gate state (LINK and FILE_DOWNLOAD)
+  const canGate = GATEABLE_TYPES.has(block.type);
+  const [gateType, setGateType] = useState<BlockGateInput["type"]>(
+    block.gate?.type ?? "none"
+  );
+  const [gatePassword, setGatePassword] = useState("");
+  const [gateHint, setGateHint] = useState(block.gate?.hint ?? "");
+  const [gateMinAge, setGateMinAge] = useState<number>(block.gate?.minAge ?? 18);
+  const [gateConfirmLabel, setGateConfirmLabel] = useState(
+    block.gate?.confirmLabel ?? "I confirm I want to view this content"
+  );
+  const [gateLeadPrompt, setGateLeadPrompt] = useState(
+    block.gate?.leadPrompt ?? "Enter your email to unlock"
+  );
+  const [gateRequireName, setGateRequireName] = useState(
+    Boolean(block.gate?.requireName)
+  );
+
   const [localError, setLocalError] = useState<string | null>(null);
 
   async function handleThumbUpload(event: ChangeEvent<HTMLInputElement>) {
@@ -227,6 +288,50 @@ function BlockEditForm({
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setLocalError(null);
+
+    const publishAtIso = fromDatetimeLocalValue(publishAtLocal);
+    const unpublishAtIso = fromDatetimeLocalValue(unpublishAtLocal);
+    if (
+      publishAtIso &&
+      unpublishAtIso &&
+      new Date(unpublishAtIso).getTime() <= new Date(publishAtIso).getTime()
+    ) {
+      setLocalError("Unpublish time must be strictly after publish time.");
+      return;
+    }
+
+    let gateConfig: BlockGateInput | undefined;
+    if (canGate) {
+      if (gateType === "none") {
+        gateConfig = { type: "none" };
+      } else if (gateType === "password") {
+        if (!gatePassword && !block.gate?.hasPassword) {
+          setLocalError("Enter a password to enable a password gate.");
+          return;
+        }
+        gateConfig = {
+          type: "password",
+          password: gatePassword || undefined,
+          hint: gateHint.trim() || undefined,
+        };
+      } else if (gateType === "age") {
+        gateConfig = {
+          type: "age",
+          minAge: Math.min(25, Math.max(13, Number(gateMinAge) || 18)),
+        };
+      } else if (gateType === "confirmation") {
+        gateConfig = {
+          type: "confirmation",
+          confirmLabel: gateConfirmLabel.trim() || undefined,
+        };
+      } else {
+        gateConfig = {
+          type: "lead",
+          leadPrompt: gateLeadPrompt.trim() || undefined,
+          requireName: gateRequireName,
+        };
+      }
+    }
 
     let data: unknown = block.data;
     if (block.type === "LINK") {
@@ -284,6 +389,9 @@ function BlockEditForm({
         parentFolderId: block.type === "FOLDER" ? null : parentFolderId || null,
         data,
         customStyles,
+        publishAt: publishAtIso,
+        unpublishAt: unpublishAtIso,
+        gateConfig,
       });
       onCancel();
     } catch (error) {
@@ -631,6 +739,169 @@ function BlockEditForm({
         </div>
       ) : null}
 
+      <details
+        open={Boolean(block.publishAt || block.unpublishAt)}
+        className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
+      >
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-semibold">
+          <span className="inline-flex items-center gap-1.5">
+            <CalendarClock className="h-3.5 w-3.5 text-[var(--color-brand)]" />
+            Schedule visibility
+          </span>
+          <span className="text-[11px] font-medium text-[var(--color-ink-secondary)]">
+            {publishAtLocal || unpublishAtLocal ? "Window active" : "Always visible"}
+          </span>
+        </summary>
+        <div className="mt-3 space-y-2.5">
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <label className="space-y-1 text-[11px] font-medium text-[var(--color-ink-secondary)]">
+              <span>Publish at (local time)</span>
+              <input
+                type="datetime-local"
+                aria-label="Publish at"
+                value={publishAtLocal}
+                onChange={(e) => setPublishAtLocal(e.target.value)}
+                className="h-10 w-full rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-2.5 text-xs text-[var(--color-ink)]"
+              />
+            </label>
+            <label className="space-y-1 text-[11px] font-medium text-[var(--color-ink-secondary)]">
+              <span>Unpublish at (local time)</span>
+              <input
+                type="datetime-local"
+                aria-label="Unpublish at"
+                value={unpublishAtLocal}
+                onChange={(e) => setUnpublishAtLocal(e.target.value)}
+                className="h-10 w-full rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-2.5 text-xs text-[var(--color-ink)]"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-[var(--color-ink-secondary)]">
+              Automatically reveals or hides this block on schedule and refreshes edge cache.
+            </p>
+            {publishAtLocal || unpublishAtLocal ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setPublishAtLocal("");
+                  setUnpublishAtLocal("");
+                }}
+                className="text-[11px] font-semibold text-[var(--color-danger)] hover:underline cursor-pointer"
+              >
+                Clear schedule
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </details>
+
+      {canGate ? (
+        <details
+          open={Boolean(block.gate)}
+          className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
+        >
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-semibold">
+            <span className="inline-flex items-center gap-1.5">
+              <Lock className="h-3.5 w-3.5 text-[var(--color-brand)]" />
+              Access gate
+            </span>
+            <span className="text-[11px] font-medium text-[var(--color-ink-secondary)]">
+              {gateType === "none" ? "Public" : `${gateType} gate`}
+            </span>
+          </summary>
+          <div className="mt-3 space-y-2.5">
+            <label className="block space-y-1 text-[11px] font-medium text-[var(--color-ink-secondary)]">
+              <span>Gate type</span>
+              <select
+                aria-label="Access gate type"
+                value={gateType}
+                onChange={(e) => setGateType(e.target.value as BlockGateInput["type"])}
+                className="h-10 w-full rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-2.5 text-xs text-[var(--color-ink)]"
+              >
+                <option value="none">No gate (open immediately)</option>
+                <option value="password">Password protected</option>
+                <option value="age">Age verification</option>
+                <option value="confirmation">Sensitive / confirmation prompt</option>
+                <option value="lead">Email lead capture unlock</option>
+              </select>
+            </label>
+
+            {gateType === "password" ? (
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <Input
+                  type="password"
+                  aria-label="Gate password"
+                  placeholder={
+                    block.gate?.hasPassword
+                      ? "Leave blank to keep existing password"
+                      : "Set unlock password"
+                  }
+                  value={gatePassword}
+                  onChange={(e) => setGatePassword(e.target.value)}
+                />
+                <Input
+                  aria-label="Password hint"
+                  placeholder="Optional hint for visitors"
+                  maxLength={120}
+                  value={gateHint}
+                  onChange={(e) => setGateHint(e.target.value)}
+                />
+              </div>
+            ) : null}
+
+            {gateType === "age" ? (
+              <label className="block space-y-1 text-[11px] font-medium text-[var(--color-ink-secondary)]">
+                <span>Minimum age (13–25)</span>
+                <Input
+                  type="number"
+                  aria-label="Minimum age"
+                  min={13}
+                  max={25}
+                  value={gateMinAge}
+                  onChange={(e) => setGateMinAge(Number(e.target.value))}
+                />
+              </label>
+            ) : null}
+
+            {gateType === "confirmation" ? (
+              <Input
+                aria-label="Confirmation prompt"
+                placeholder="Confirmation prompt text"
+                maxLength={120}
+                value={gateConfirmLabel}
+                onChange={(e) => setGateConfirmLabel(e.target.value)}
+              />
+            ) : null}
+
+            {gateType === "lead" ? (
+              <div className="space-y-2">
+                <Input
+                  aria-label="Lead gate prompt"
+                  placeholder="Prompt shown above email field"
+                  maxLength={160}
+                  value={gateLeadPrompt}
+                  onChange={(e) => setGateLeadPrompt(e.target.value)}
+                />
+                <label className="flex items-center gap-2 text-xs font-medium">
+                  <input
+                    type="checkbox"
+                    checked={gateRequireName}
+                    onChange={(e) => setGateRequireName(e.target.checked)}
+                    className="h-4 w-4 accent-[var(--color-brand)]"
+                  />
+                  Also require visitor name before unlocking
+                </label>
+              </div>
+            ) : null}
+
+            <p className="text-[11px] text-[var(--color-ink-secondary)]">
+              Verified server-side. Destination URLs and private downloads stay hidden from page
+              HTML until unlocked.
+            </p>
+          </div>
+        </details>
+      ) : null}
+
       {localError ? <p className="text-xs text-[var(--color-danger)]">{localError}</p> : null}
 
       <div className="flex items-center justify-end gap-2">
@@ -790,6 +1061,12 @@ function SortableBlockRow({
                 </span>
               ) : null}
               {tabLabel ? <PillBadge tone="neutral">{tabLabel}</PillBadge> : null}
+              {block.gate ? (
+                <PillBadge tone="brand">{formatGateBadgeText(block.gate)}</PillBadge>
+              ) : null}
+              {block.publishAt || block.unpublishAt ? (
+                <PillBadge tone="warning">Scheduled</PillBadge>
+              ) : null}
               {block.isHidden ? <PillBadge tone="warning">Hidden</PillBadge> : null}
             </div>
             <p className="mt-1 truncate text-sm font-semibold">
@@ -804,9 +1081,10 @@ function SortableBlockRow({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {block.type === "FORM" ? (
+          {block.type === "FORM" || block.gate?.type === "lead" || formSubmissionCount > 0 ? (
             <button
               type="button"
+              aria-label="View captured responses"
               onClick={() => onOpenFormSubmissions(block.id)}
               className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2.5 py-1 text-[11px] font-semibold hover:bg-[var(--color-surface-hover)] cursor-pointer"
             >

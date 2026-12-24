@@ -26,14 +26,16 @@ export async function markProfileDirty(input: {
   slug: string;
   extraSlugs?: string[];
   redis?: Redis;
+  redisKey?: string;
 }): Promise<string[]> {
   const env = getEnv();
   const redis = input.redis ?? getQueueRedis();
+  const key = input.redisKey ?? env.CF_DIRTY_TAGS_REDIS_KEY;
   const tags = buildProfileCacheTags(input.profileId, input.slug, input.extraSlugs);
 
   try {
     if (tags.length > 0) {
-      await redis.sadd(env.CF_DIRTY_TAGS_REDIS_KEY, ...tags);
+      await redis.sadd(key, ...tags);
     }
   } catch (error) {
     logger.error({ err: error, tags }, "Failed to enqueue dirty profile cache tags");

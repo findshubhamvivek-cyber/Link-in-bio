@@ -7,7 +7,12 @@ import { hashOpaqueToken } from "@/lib/growth/prospect-pool";
 import { getAllowedFrameOrigins } from "@/lib/renderer/embeds";
 import { renderPublicBioHtml, renderUnavailableHtml } from "@/lib/renderer/html";
 import { buildProfileViewModel } from "@/lib/renderer/view-model";
-import { migrateBlockData, migrateTheme, migrateVcardConfig } from "@/lib/schemas/bio";
+import {
+  migrateBlockData,
+  migrateTheme,
+  migrateVcardConfig,
+  sanitizeGateForClient,
+} from "@/lib/schemas/bio";
 
 function buildPreviewCsp(allowMediaFrames: boolean): string {
   const frameSrc = allowMediaFrames
@@ -146,24 +151,31 @@ export async function renderProspectPreviewResponse(
       isDefault: t.isDefault,
       isVisible: t.isVisible,
     })),
-    blocks: profileBlocks.map((b) => ({
-      id: b.id,
-      tabId: b.tabId,
-      parentFolderId: b.parentFolderId,
-      type: b.type,
-      layout: b.layout,
-      title: b.title,
-      url: b.url,
-      thumbnailUrl: b.thumbnailUploadId ? (thumbUrlById.get(b.thumbnailUploadId) ?? null) : null,
-      fileUploadId: b.fileUploadId,
-      data: migrateBlockData(b.type, b.data),
-      customStyles: b.customStyles,
-      isHidden: b.isHidden,
-    })),
+    blocks: profileBlocks.map((b) => {
+      const gate = sanitizeGateForClient(b.gateConfig);
+      return {
+        id: b.id,
+        tabId: b.tabId,
+        parentFolderId: b.parentFolderId,
+        type: b.type,
+        layout: b.layout,
+        title: b.title,
+        url: gate ? null : b.url,
+        thumbnailUrl: b.thumbnailUploadId ? (thumbUrlById.get(b.thumbnailUploadId) ?? null) : null,
+        fileUploadId: gate ? null : b.fileUploadId,
+        data: migrateBlockData(b.type, b.data),
+        customStyles: b.customStyles,
+        gate,
+        publishAt: b.publishAt ? b.publishAt.toISOString() : null,
+        unpublishAt: b.unpublishAt ? b.unpublishAt.toISOString() : null,
+        isHidden: b.isHidden,
+      };
+    }),
     mode: "FULL" as const,
     appName: env.APP_NAME,
     publicBaseUrl: env.PUBLIC_URL,
     liteMaxLinks: env.LITE_MAX_LINKS,
+    now,
   };
 
   const vm = buildProfileViewModel(renderInput);

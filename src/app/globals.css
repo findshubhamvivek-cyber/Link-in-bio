@@ -954,3 +954,33 @@
   color: var(--ll-accent);
   font-size: 12px;
 }
+
+.ll-bio-preview-frame .ll-gate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  width: fit-content;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--ll-accent) 12%, transparent);
+  color: var(--ll-accent);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.ll-bio-preview-frame .ll-sched-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  width: fit-content;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--ll-surface-subtle);
+  border: 1px solid var(--ll-border-strong);
+  color: var(--ll-ink-muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+

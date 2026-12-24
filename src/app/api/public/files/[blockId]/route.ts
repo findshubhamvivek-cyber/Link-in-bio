@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
 import { blocks, profiles, uploads, workspaces } from "@/db/schema";
+import { isBlockWithinScheduleWindow } from "@/lib/scheduling/schedule-purge";
 import {
   createPresignedPrivateFileGetUrl,
   isPrivateFileStorageConfigured,
@@ -86,11 +87,20 @@ export async function handlePublicFileDownload(
     !record ||
     record.profile.isSuspended ||
     record.workspace.subscriptionStatus === "PROSPECT" ||
-    !isWorkspaceFullAccess(record.workspace, now)
+    !isWorkspaceFullAccess(record.workspace, now) ||
+    !isBlockWithinScheduleWindow(record.block, now)
   ) {
     return NextResponse.json(
       { error: "Download is currently unavailable." },
       { status: 404, headers: noStoreHeaders }
+    );
+  }
+
+  // Prevent bypassing content gates by hitting the file route directly
+  if (record.block.gateConfig) {
+    return NextResponse.json(
+      { error: "This file is protected by an access gate." },
+      { status: 403, headers: noStoreHeaders }
     );
   }
 

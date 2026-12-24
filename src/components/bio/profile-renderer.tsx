@@ -54,25 +54,42 @@ function getBlockInlineStyle(block: RenderableBlock, isLite: boolean): CSSProper
   };
 }
 
+function formatPreviewGateLabel(gate: NonNullable<RenderableBlock["gate"]>): string {
+  if (gate.type === "password") return "Password";
+  if (gate.type === "age") return `${gate.minAge ?? 18}+`;
+  if (gate.type === "confirmation") return "Confirm";
+  return "Email unlock";
+}
+
 function renderLinkCard(
   block: RenderableBlock,
   buttonVariantClass: string,
   defaultRadiusClass: string,
   isLite: boolean,
+  isPreview: boolean,
   isGridItem = false
 ) {
-  if (!block.url) return null;
+  const gate = !isLite ? (block.gate ?? null) : null;
+  if (!gate && !block.url) return null;
   const data = block.data as LinkBlockData;
   const openExternal = data.openInNewTab !== false;
   const radiusClass = resolveRadiusClass(block, defaultRadiusClass, isLite);
-  const label = block.title || block.url;
+  const label = block.title || block.url || "Protected link";
   const inlineStyle = getBlockInlineStyle(block, isLite);
+  const hasSchedule = isPreview && Boolean(block.publishAt || block.unpublishAt);
+  const gateBadges = (
+    <>
+      {!isLite && data.badge ? <span className="ll-link-badge">{data.badge}</span> : null}
+      {gate ? <span className="ll-gate-pill">{formatPreviewGateLabel(gate)}</span> : null}
+      {hasSchedule ? <span className="ll-sched-pill">Scheduled</span> : null}
+    </>
+  );
 
   if (isGridItem && !isLite) {
     return (
       <a
         key={block.id}
-        href={block.url}
+        href={block.url ?? "#"}
         target={openExternal ? "_blank" : undefined}
         rel={openExternal ? "noopener noreferrer nofollow" : undefined}
         className={`ll-link-card ll-link-grid-card ${buttonVariantClass} ${radiusClass}`}
@@ -89,7 +106,7 @@ function renderLinkCard(
         <span className="ll-link-grid-body">
           <span className="ll-link-title">{label}</span>
           {data.subtitle ? <span className="ll-link-subtitle">{data.subtitle}</span> : null}
-          {data.badge ? <span className="ll-link-badge">{data.badge}</span> : null}
+          {gateBadges}
         </span>
       </a>
     );
@@ -99,7 +116,7 @@ function renderLinkCard(
     return (
       <a
         key={block.id}
-        href={block.url}
+        href={block.url ?? "#"}
         target={openExternal ? "_blank" : undefined}
         rel={openExternal ? "noopener noreferrer nofollow" : undefined}
         className={`ll-link-card ll-link-image-btn ${buttonVariantClass} ${radiusClass}`}
@@ -113,7 +130,7 @@ function renderLinkCard(
         <span className="ll-link-text">
           <span className="ll-link-title">{label}</span>
           {data.subtitle ? <span className="ll-link-subtitle">{data.subtitle}</span> : null}
-          {data.badge ? <span className="ll-link-badge">{data.badge}</span> : null}
+          {gateBadges}
         </span>
         <span className="ll-link-arrow" aria-hidden="true">
           &rarr;
@@ -126,7 +143,7 @@ function renderLinkCard(
     return (
       <a
         key={block.id}
-        href={block.url}
+        href={block.url ?? "#"}
         target={openExternal ? "_blank" : undefined}
         rel={openExternal ? "noopener noreferrer nofollow" : undefined}
         className={`ll-link-card ll-link-highlight ${buttonVariantClass} ${radiusClass}`}
@@ -145,7 +162,7 @@ function renderLinkCard(
           <span className="ll-link-text">
             <span className="ll-link-title">{label}</span>
             {data.subtitle ? <span className="ll-link-subtitle">{data.subtitle}</span> : null}
-            {data.badge ? <span className="ll-link-badge">{data.badge}</span> : null}
+            {gateBadges}
           </span>
           <span className="ll-link-arrow" aria-hidden="true">
             &rarr;
@@ -159,7 +176,7 @@ function renderLinkCard(
     return (
       <a
         key={block.id}
-        href={block.url}
+        href={block.url ?? "#"}
         target={openExternal ? "_blank" : undefined}
         rel={openExternal ? "noopener noreferrer nofollow" : undefined}
         className={`ll-link-card ${buttonVariantClass} ${radiusClass}`}
@@ -183,7 +200,7 @@ function renderLinkCard(
         <span className="ll-link-text">
           <span className="ll-link-title">{label}</span>
           {data.subtitle ? <span className="ll-link-subtitle">{data.subtitle}</span> : null}
-          {data.badge ? <span className="ll-link-badge">{data.badge}</span> : null}
+          {gateBadges}
         </span>
         <span className="ll-link-arrow" aria-hidden="true">
           &rarr;
@@ -207,7 +224,7 @@ function renderLinkCard(
   return (
     <a
       key={block.id}
-      href={block.url}
+      href={block.url ?? "#"}
       target={openExternal ? "_blank" : undefined}
       rel={openExternal ? "noopener noreferrer nofollow" : undefined}
       className={`ll-link-card${layoutVariantClass} ${buttonVariantClass} ${radiusClass}`}
@@ -216,7 +233,7 @@ function renderLinkCard(
       <span className="ll-link-text">
         <span className="ll-link-title">{label}</span>
         {data.subtitle ? <span className="ll-link-subtitle">{data.subtitle}</span> : null}
-        {!isLite && data.badge ? <span className="ll-link-badge">{data.badge}</span> : null}
+        {gateBadges}
       </span>
       {!isLite && block.layout === "caption_centered" ? null : (
         <span className="ll-link-arrow" aria-hidden="true">
@@ -255,6 +272,7 @@ function renderNode(
   buttonVariantClass: string,
   defaultRadiusClass: string,
   isLite: boolean,
+  isPreview: boolean,
   publicBaseUrl: string
 ) {
   if (node.kind === "grid") {
@@ -264,7 +282,7 @@ function renderNode(
         className={`ll-link-grid ll-link-grid-${node.columns}`}
       >
         {node.items.map((item) =>
-          renderLinkCard(item, buttonVariantClass, defaultRadiusClass, isLite, true)
+          renderLinkCard(item, buttonVariantClass, defaultRadiusClass, isLite, isPreview, true)
         )}
       </div>
     );
@@ -277,7 +295,7 @@ function renderNode(
         className="ll-carousel"
       >
         {node.items.map((item) =>
-          renderLinkCard(item, buttonVariantClass, defaultRadiusClass, isLite, true)
+          renderLinkCard(item, buttonVariantClass, defaultRadiusClass, isLite, isPreview, true)
         )}
       </div>
     );
@@ -309,6 +327,7 @@ function renderNode(
                 buttonVariantClass,
                 defaultRadiusClass,
                 isLite,
+                isPreview,
                 publicBaseUrl
               )
             )
@@ -322,7 +341,7 @@ function renderNode(
   const inlineStyle = getBlockInlineStyle(block, isLite);
 
   if (block.type === "LINK") {
-    return renderLinkCard(block, buttonVariantClass, defaultRadiusClass, isLite, false);
+    return renderLinkCard(block, buttonVariantClass, defaultRadiusClass, isLite, isPreview, false);
   }
 
   if (block.type === "SOCIALS") {
@@ -439,6 +458,8 @@ function renderNode(
     const fileName = block.fileMeta?.filename || data.fileName || "Downloadable file";
     const sizeText = formatFileSize(block.fileMeta?.size ?? data.fileSizeBytes);
     const metaLine = [fileName, sizeText].filter(Boolean).join(" · ");
+    const gate = !isLite ? (block.gate ?? null) : null;
+    const hasSchedule = isPreview && Boolean(block.publishAt || block.unpublishAt);
     return (
       <div
         key={block.id}
@@ -449,6 +470,8 @@ function renderNode(
           <span className="ll-link-title">{block.title || data.buttonLabel}</span>
           {data.description ? <span className="ll-link-subtitle">{data.description}</span> : null}
           <span className="ll-link-badge">{metaLine}</span>
+          {gate ? <span className="ll-gate-pill">{formatPreviewGateLabel(gate)}</span> : null}
+          {hasSchedule ? <span className="ll-sched-pill">Scheduled</span> : null}
         </span>
         <span className="ll-link-arrow" aria-hidden="true">
           &darr;
@@ -755,6 +778,7 @@ export function ProfileRenderer(props: ProfileRendererProps) {
                 vm.buttonVariantClass,
                 vm.radiusClass,
                 vm.isLite,
+                isPreview,
                 publicBaseUrl
               )
             )

@@ -211,6 +211,17 @@ const serverEnvSchema = z.object({
   RATE_LIMIT_FILE_DOWNLOAD_WINDOW_SECONDS: z.coerce.number().int().positive().default(300),
   MAX_TABS_PER_PROFILE: z.coerce.number().int().min(1).max(12).default(6),
   FORM_SUBMISSION_RETENTION_DAYS: z.coerce.number().int().min(30).max(1825).default(365),
+
+  // Release v1.1 Phase 2: Block Scheduling & Content Gates
+  RATE_LIMIT_GATE_MAX: z.coerce.number().int().positive().default(10),
+  RATE_LIMIT_GATE_WINDOW_SECONDS: z.coerce.number().int().positive().default(300),
+  GATE_MAX_PASSWORD_LENGTH: z.coerce.number().int().min(8).max(256).default(128),
+  SCHEDULE_RECONCILE_INTERVAL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(60)
+    .max(3600)
+    .default(300),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

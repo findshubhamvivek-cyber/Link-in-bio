@@ -29,6 +29,13 @@
       "when": 1798058919967,
       "tag": "0003_v1_1_blocks_tabs_trash",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798060815360,
+      "tag": "0004_v1_1_scheduling_gates",
+      "breakpoints": true
     }
   ]
 }

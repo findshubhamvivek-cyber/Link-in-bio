@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import { and, asc, count, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { getEnv } from "@/config/env";
 import {
@@ -18,11 +18,16 @@ import {
   migrateTheme,
   migrateVcardConfig,
   profileSettingsSchema,
+  sanitizeGateForClient,
   seoConfigSchema,
   themeSchemaV1,
   trackingPixelsSchema,
   vcardConfigSchema,
 } from "@/lib/schemas/bio";
+import {
+  removeBlockSchedulePurgeJobs,
+  syncBlockSchedulePurgeJobs,
+} from "@/lib/scheduling/schedule-purge";
 import { checkSlugAvailability } from "@/lib/trust/slug";
 import { createTRPCRouter, protectedProcedure } from "../init";
 import { assertWorkspaceFullAccess, isWorkspaceFullAccess } from "./workspace";
@@ -155,16 +160,20 @@ export const profileRouter = createTRPCRouter({
         vcardConfig: migrateVcardConfig(row.profile.vcardConfig),
         tabs: tabsRows,
         trashCount: Number(trashCountRows[0]?.total ?? 0),
-        blocks: profileBlocks.map((block) => ({
-          ...block,
-          thumbnailUrl: block.thumbnailUploadId
-            ? (thumbUrlById.get(block.thumbnailUploadId) ?? null)
-            : null,
-          fileMeta: block.fileUploadId
-            ? (fileMetaById.get(block.fileUploadId) ?? null)
-            : null,
-          data: migrateBlockData(block.type, block.data),
-        })),
+        blocks: profileBlocks.map((block) => {
+          const { gateConfig, ...restBlock } = block;
+          return {
+            ...restBlock,
+            gate: sanitizeGateForClient(gateConfig),
+            thumbnailUrl: block.thumbnailUploadId
+              ? (thumbUrlById.get(block.thumbnailUploadId) ?? null)
+              : null,
+            fileMeta: block.fileUploadId
+              ? (fileMetaById.get(block.fileUploadId) ?? null)
+              : null,
+            data: migrateBlockData(block.type, block.data),
+          };
+        }),
       };
     }),
 
@@ -580,6 +589,12 @@ export const profileRouter = createTRPCRouter({
 
         // Insert top-level blocks (including folders) first so folder UUIDs can be remapped
         const folderIdMap = new Map<string, string>();
+        const duplicatedScheduledBlocks: Array<{
+          id: string;
+          publishAt: Date | null;
+          unpublishAt: Date | null;
+          isHidden: boolean;
+        }> = [];
         const topLevel = sourceBlocks.filter((b) => !b.parentFolderId);
         const children = sourceBlocks.filter((b) => Boolean(b.parentFolderId));
 
@@ -600,12 +615,23 @@ export const profileRouter = createTRPCRouter({
               fileUploadId: item.fileUploadId,
               data: migrateBlockData(item.type, item.data),
               customStyles: item.customStyles,
+              gateConfig: item.gateConfig,
+              publishAt: item.publishAt,
+              unpublishAt: item.unpublishAt,
               isHidden: item.isHidden,
             })
             .returning({ id: blocks.id });
 
           if (item.type === "FOLDER") {
             folderIdMap.set(item.id, inserted.id);
+          }
+          if (!item.isHidden && (item.publishAt || item.unpublishAt)) {
+            duplicatedScheduledBlocks.push({
+              id: inserted.id,
+              publishAt: item.publishAt,
+              unpublishAt: item.unpublishAt,
+              isHidden: item.isHidden,
+            });
           }
         }
 
@@ -614,28 +640,56 @@ export const profileRouter = createTRPCRouter({
             ? (folderIdMap.get(child.parentFolderId) ?? null)
             : null;
           const mappedTabId = child.tabId ? (tabIdMap.get(child.tabId) ?? null) : null;
-          await tx.insert(blocks).values({
-            profileId: created.id,
-            tabId: mappedTabId,
-            parentFolderId: mappedFolderId,
-            orderKey: child.orderKey,
-            type: child.type,
-            layout: child.layout,
-            title: child.title,
-            url: child.url,
-            thumbnailUploadId: child.thumbnailUploadId,
-            fileUploadId: child.fileUploadId,
-            data: migrateBlockData(child.type, child.data),
-            customStyles: child.customStyles,
-            isHidden: child.isHidden,
-          });
+          const [insertedChild] = await tx
+            .insert(blocks)
+            .values({
+              profileId: created.id,
+              tabId: mappedTabId,
+              parentFolderId: mappedFolderId,
+              orderKey: child.orderKey,
+              type: child.type,
+              layout: child.layout,
+              title: child.title,
+              url: child.url,
+              thumbnailUploadId: child.thumbnailUploadId,
+              fileUploadId: child.fileUploadId,
+              data: migrateBlockData(child.type, child.data),
+              customStyles: child.customStyles,
+              gateConfig: child.gateConfig,
+              publishAt: child.publishAt,
+              unpublishAt: child.unpublishAt,
+              isHidden: child.isHidden,
+            })
+            .returning({ id: blocks.id });
+
+          if (!child.isHidden && (child.publishAt || child.unpublishAt)) {
+            duplicatedScheduledBlocks.push({
+              id: insertedChild.id,
+              publishAt: child.publishAt,
+              unpublishAt: child.unpublishAt,
+              isHidden: child.isHidden,
+            });
+          }
         }
 
-        return created;
+        return { created, duplicatedScheduledBlocks };
       });
 
-      await markProfileDirty({ profileId: duplicated.id, slug: duplicated.slug });
-      return duplicated;
+      for (const sched of duplicated.duplicatedScheduledBlocks) {
+        await syncBlockSchedulePurgeJobs({
+          blockId: sched.id,
+          profileId: duplicated.created.id,
+          slug: duplicated.created.slug,
+          publishAt: sched.publishAt,
+          unpublishAt: sched.unpublishAt,
+        });
+      }
+
+      await markProfileDirty({
+        profileId: duplicated.created.id,
+        slug: duplicated.created.slug,
+      });
+      return duplicated.created;
     }),
 
   delete: protectedProcedure
@@ -646,6 +700,18 @@ export const profileRouter = createTRPCRouter({
         "Your workspace is in Lite mode. Reactivate your plan to delete profiles."
       );
 
+      const scheduledBlocks = await ctx.db
+        .select({ id: blocks.id })
+        .from(blocks)
+        .innerJoin(profiles, eq(profiles.id, blocks.profileId))
+        .where(
+          and(
+            eq(profiles.id, input.profileId),
+            eq(profiles.workspaceId, ctx.workspace.id),
+            or(isNotNull(blocks.publishAt), isNotNull(blocks.unpublishAt))
+          )
+        );
+
       const [deleted] = await ctx.db
         .delete(profiles)
         .where(
@@ -655,6 +721,10 @@ export const profileRouter = createTRPCRouter({
 
       if (!deleted) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Profile not found." });
+      }
+
+      for (const item of scheduledBlocks) {
+        await removeBlockSchedulePurgeJobs(item.id);
       }
 
       await markProfileDirty({ profileId: deleted.id, slug: deleted.slug });

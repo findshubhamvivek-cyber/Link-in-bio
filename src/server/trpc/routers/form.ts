@@ -117,6 +117,11 @@ export const formRouter = createTRPCRouter({
       if (blockRow.block.type === "FORM") {
         const parsed = migrateBlockData("FORM", blockRow.block.data) as FormBlockData;
         fields = parsed.fields;
+      } else if (
+        blockRow.block.gateConfig?.requireName ||
+        rows.some((r) => typeof r.answers?.name === "string" && r.answers.name.length > 0)
+      ) {
+        fields = [{ id: "name", label: "Name", type: "text", required: false }];
       }
 
       const csv = buildFormSubmissionsCsv(fields, rows);

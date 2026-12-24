@@ -3,25 +3,93 @@ import { and, asc, desc, eq, isNotNull, isNull, max } from "drizzle-orm";
 import { z } from "zod";
 import { blocks, profiles, profileTabs, uploads } from "@/db/schema";
 import { markProfileDirty } from "@/lib/cache/purge-batcher";
+import { buildStoredGateConfig } from "@/lib/gates/unlock";
 import { parseAllowedMediaUrl } from "@/lib/renderer/embeds";
 import {
   blockTypeSchema,
   customStylesSchema,
+  gateInputSchema,
   linkLayoutSchema,
   migrateBlockData,
+  sanitizeGateForClient,
   validateBlockData,
   type AnnounceBlockData,
   type BlockData,
+  type BlockGateConfig,
+  type BlockGateInput,
   type BlockType,
   type CalendarBlockData,
   type CountdownBlockData,
   type MediaBlockData,
   type SocialsBlockData,
 } from "@/lib/schemas/bio";
+import {
+  removeBlockSchedulePurgeJobs,
+  syncBlockSchedulePurgeJobs,
+  toDateOrNull,
+  validateScheduleWindow,
+} from "@/lib/scheduling/schedule-purge";
 import { isFeatureEnabled } from "@/lib/trust/feature-flags";
 import { isUnsafeVerdict, scanOutboundUrl } from "@/lib/trust/web-risk";
 import { createTRPCRouter, protectedProcedure } from "../init";
 import { assertWorkspaceFullAccess } from "./workspace";
+
+const GATEABLE_BLOCK_TYPES = new Set<BlockType>(["LINK", "FILE_DOWNLOAD"]);
+
+const scheduleIsoSchema = z.string().datetime({ offset: true }).optional().nullable();
+
+function serializeBlockForClient<T extends typeof blocks.$inferSelect>(row: T) {
+  const { gateConfig, ...rest } = row;
+  return {
+    ...rest,
+    gate: sanitizeGateForClient(gateConfig),
+    data: migrateBlockData(row.type, row.data),
+  };
+}
+
+function parseAndValidateSchedule(
+  publishAtRaw: string | Date | null | undefined,
+  unpublishAtRaw: string | Date | null | undefined
+): { publishAt: Date | null; unpublishAt: Date | null } {
+  const publishAt = toDateOrNull(publishAtRaw);
+  const unpublishAt = toDateOrNull(unpublishAtRaw);
+  try {
+    validateScheduleWindow(publishAt, unpublishAt);
+  } catch (error) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: error instanceof Error ? error.message : "Invalid schedule window.",
+    });
+  }
+  return { publishAt, unpublishAt };
+}
+
+function resolveStoredGate(
+  type: BlockType,
+  inputGate: BlockGateInput | null | undefined,
+  existingGate: BlockGateConfig | null | undefined
+): BlockGateConfig | null {
+  if (inputGate === undefined) {
+    return existingGate ?? null;
+  }
+  if (inputGate === null || inputGate.type === "none") {
+    return null;
+  }
+  if (!GATEABLE_BLOCK_TYPES.has(type)) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Access gates are supported on Link and File Download blocks.",
+    });
+  }
+  try {
+    return buildStoredGateConfig(inputGate, existingGate);
+  } catch (error) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: error instanceof Error ? error.message : "Invalid gate configuration.",
+    });
+  }
+}
 
 function isHttpUrl(value: string | null | undefined): value is string {
   return Boolean(value && (value.startsWith("http://") || value.startsWith("https://")));
@@ -108,10 +176,7 @@ export const blockRouter = createTRPCRouter({
         .where(and(eq(blocks.profileId, profile.id), isNull(blocks.deletedAt)))
         .orderBy(asc(blocks.orderKey), asc(blocks.createdAt));
 
-      return rows.map((row) => ({
-        ...row,
-        data: migrateBlockData(row.type, row.data),
-      }));
+      return rows.map((row) => serializeBlockForClient(row));
     }),
 
   create: protectedProcedure
@@ -135,6 +200,9 @@ export const blockRouter = createTRPCRouter({
         fileUploadId: z.string().uuid().optional().nullable(),
         data: z.unknown(),
         customStyles: customStylesSchema.optional().nullable(),
+        gateConfig: gateInputSchema.optional().nullable(),
+        publishAt: scheduleIsoSchema,
+        unpublishAt: scheduleIsoSchema,
         orderKey: z.string().min(1).max(64).optional(),
       })
     )
@@ -296,6 +364,12 @@ export const blockRouter = createTRPCRouter({
         orderKey = String(nextNumeric).padStart(6, "0");
       }
 
+      const { publishAt, unpublishAt } = parseAndValidateSchedule(
+        input.publishAt,
+        input.unpublishAt
+      );
+      const storedGateConfig = resolveStoredGate(input.type, input.gateConfig, null);
+
       const [created] = await ctx.db
         .insert(blocks)
         .values({
@@ -310,12 +384,25 @@ export const blockRouter = createTRPCRouter({
           fileUploadId: input.fileUploadId ?? null,
           data: validatedData,
           customStyles: input.customStyles ?? null,
+          gateConfig: storedGateConfig,
+          publishAt,
+          unpublishAt,
           orderKey,
         })
         .returning();
 
+      if (created.publishAt || created.unpublishAt) {
+        await syncBlockSchedulePurgeJobs({
+          blockId: created.id,
+          profileId: profile.id,
+          slug: profile.slug,
+          publishAt: created.publishAt,
+          unpublishAt: created.unpublishAt,
+        });
+      }
+
       await markProfileDirty({ profileId: profile.id, slug: profile.slug });
-      return created;
+      return serializeBlockForClient(created);
     }),
 
   update: protectedProcedure
@@ -338,6 +425,9 @@ export const blockRouter = createTRPCRouter({
         parentFolderId: z.string().uuid().optional().nullable(),
         data: z.unknown().optional(),
         customStyles: customStylesSchema.optional().nullable(),
+        gateConfig: gateInputSchema.optional().nullable(),
+        publishAt: scheduleIsoSchema,
+        unpublishAt: scheduleIsoSchema,
         orderKey: z.string().min(1).max(64).optional(),
         isHidden: z.boolean().optional(),
       })
@@ -486,6 +576,18 @@ export const blockRouter = createTRPCRouter({
         }
       }
 
+      const { publishAt: nextPublishAt, unpublishAt: nextUnpublishAt } =
+        parseAndValidateSchedule(
+          input.publishAt !== undefined ? input.publishAt : row.block.publishAt,
+          input.unpublishAt !== undefined ? input.unpublishAt : row.block.unpublishAt
+        );
+
+      const nextGateConfig = resolveStoredGate(
+        row.block.type,
+        input.gateConfig,
+        row.block.gateConfig
+      );
+
       const [updated] = await ctx.db
         .update(blocks)
         .set({
@@ -508,6 +610,9 @@ export const blockRouter = createTRPCRouter({
           data: nextData,
           customStyles:
             input.customStyles !== undefined ? input.customStyles : row.block.customStyles,
+          gateConfig: nextGateConfig,
+          publishAt: nextPublishAt,
+          unpublishAt: nextUnpublishAt,
           orderKey: input.orderKey ?? row.block.orderKey,
           isHidden: input.isHidden ?? row.block.isHidden,
           updatedAt: new Date(),
@@ -515,8 +620,32 @@ export const blockRouter = createTRPCRouter({
         .where(eq(blocks.id, row.block.id))
         .returning();
 
+      const scheduleTouched =
+        input.publishAt !== undefined ||
+        input.unpublishAt !== undefined ||
+        input.isHidden !== undefined;
+
+      if (scheduleTouched) {
+        if (updated.isHidden) {
+          await removeBlockSchedulePurgeJobs(updated.id);
+        } else if (
+          updated.publishAt ||
+          updated.unpublishAt ||
+          row.block.publishAt ||
+          row.block.unpublishAt
+        ) {
+          await syncBlockSchedulePurgeJobs({
+            blockId: updated.id,
+            profileId: row.profileId,
+            slug: row.profileSlug,
+            publishAt: updated.publishAt,
+            unpublishAt: updated.unpublishAt,
+          });
+        }
+      }
+
       await markProfileDirty({ profileId: row.profileId, slug: row.profileSlug });
-      return updated;
+      return serializeBlockForClient(updated);
     }),
 
   reorder: protectedProcedure
@@ -607,21 +736,31 @@ export const blockRouter = createTRPCRouter({
       }
 
       const now = new Date();
-      await ctx.db.transaction(async (tx) => {
+      const trashedIds = await ctx.db.transaction(async (tx) => {
+        const ids = [existing.id];
         await tx
           .update(blocks)
           .set({ deletedAt: now, updatedAt: now })
           .where(eq(blocks.id, existing.id));
 
         if (existing.type === "FOLDER") {
-          await tx
+          const trashedChildren = await tx
             .update(blocks)
             .set({ deletedAt: now, updatedAt: now })
             .where(
               and(eq(blocks.parentFolderId, existing.id), isNull(blocks.deletedAt))
-            );
+            )
+            .returning({ id: blocks.id });
+          for (const child of trashedChildren) {
+            ids.push(child.id);
+          }
         }
+        return ids;
       });
+
+      for (const id of trashedIds) {
+        await removeBlockSchedulePurgeJobs(id);
+      }
 
       await markProfileDirty({ profileId: existing.profileId, slug: existing.profileSlug });
       return { deletedId: existing.id, trashedAt: now.toISOString() };
@@ -648,10 +787,7 @@ export const blockRouter = createTRPCRouter({
         .where(and(eq(blocks.profileId, profile.id), isNotNull(blocks.deletedAt)))
         .orderBy(desc(blocks.deletedAt));
 
-      return rows.map((row) => ({
-        ...row,
-        data: migrateBlockData(row.type, row.data),
-      }));
+      return rows.map((row) => serializeBlockForClient(row));
     }),
 
   restore: protectedProcedure
@@ -706,8 +842,18 @@ export const blockRouter = createTRPCRouter({
         .where(eq(blocks.id, existing.block.id))
         .returning();
 
+      if (!restored.isHidden && (restored.publishAt || restored.unpublishAt)) {
+        await syncBlockSchedulePurgeJobs({
+          blockId: restored.id,
+          profileId: existing.profileId,
+          slug: existing.profileSlug,
+          publishAt: restored.publishAt,
+          unpublishAt: restored.unpublishAt,
+        });
+      }
+
       await markProfileDirty({ profileId: existing.profileId, slug: existing.profileSlug });
-      return restored;
+      return serializeBlockForClient(restored);
     }),
 
   purgeDeleted: protectedProcedure
@@ -747,6 +893,10 @@ export const blockRouter = createTRPCRouter({
         .delete(blocks)
         .where(whereClause)
         .returning({ id: blocks.id });
+
+      for (const r of removed) {
+        await removeBlockSchedulePurgeJobs(r.id);
+      }
 
       return { purgedCount: removed.length };
     }),

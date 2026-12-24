@@ -17,6 +17,10 @@ import { purgeExpiredDeletedAccounts } from "@/lib/compliance/hard-delete";
 import { recycleExpiredProspects } from "@/lib/growth/prospect-cleanup";
 import { logger } from "@/lib/logger";
 import { closeRedis } from "@/lib/redis";
+import {
+  processSchedulePurgeJob,
+  reconcileRecentlyTriggeredSchedules,
+} from "@/lib/scheduling/schedule-purge";
 import { runWeeklySafeBrowsingSelfCheck } from "@/lib/trust/safe-browsing-check";
 import { processUploadedImage } from "./processors/image-processor";
 import { processLinkScanJob } from "./processors/link-scan-processor";
@@ -33,10 +37,12 @@ import {
   getProspectCleanupQueue,
   getReminderSweeperQueue,
   getSafeBrowsingCheckQueue,
+  getScheduleReconcileQueue,
   QUEUE_NAMES,
   type ImageProcessingJobData,
   type LinkScanJobData,
   type ScheduledTriggerJobData,
+  type SchedulePurgeJobData,
 } from "./queues";
 
 async function startWorker() {
@@ -144,6 +150,22 @@ async function startWorker() {
     { connection, concurrency: 1 }
   );
 
+  const schedulePurgeWorker = new Worker<SchedulePurgeJobData>(
+    QUEUE_NAMES.SCHEDULE_PURGE,
+    async (job) => {
+      await processSchedulePurgeJob(job.data);
+    },
+    { connection, concurrency: 2 }
+  );
+
+  const scheduleReconcileWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.SCHEDULE_RECONCILE,
+    async () => {
+      await reconcileRecentlyTriggeredSchedules();
+    },
+    { connection, concurrency: 1 }
+  );
+
   await Promise.all([
     getCachePurgeQueue().upsertJobScheduler(
       "cloudflare-purge-batcher",
@@ -195,6 +217,11 @@ async function startWorker() {
       { every: env.BLOCK_TRASH_CLEANUP_INTERVAL_SECONDS * 1000 },
       { name: "purge-expired-trashed-blocks", data: { trigger: "scheduled" } }
     ),
+    getScheduleReconcileQueue().upsertJobScheduler(
+      "schedule-reconcile-sweep",
+      { every: env.SCHEDULE_RECONCILE_INTERVAL_SECONDS * 1000 },
+      { name: "reconcile-scheduled-blocks", data: { trigger: "scheduled" } }
+    ),
   ]);
 
   const allWorkers = [
@@ -210,6 +237,8 @@ async function startWorker() {
     accountHardDeleteWorker,
     safeBrowsingWorker,
     blockTrashCleanupWorker,
+    schedulePurgeWorker,
+    scheduleReconcileWorker,
   ];
 
   for (const worker of allWorkers) {
@@ -226,6 +255,7 @@ async function startWorker() {
       entitlementIntervalSeconds: env.ENTITLEMENT_LIFECYCLE_INTERVAL_SECONDS,
       reminderRetryIntervalSeconds: env.REMINDER_RETRY_INTERVAL_SECONDS,
       billingReconcileIntervalSeconds: env.BILLING_RECONCILE_INTERVAL_SECONDS,
+      scheduleReconcileIntervalSeconds: env.SCHEDULE_RECONCILE_INTERVAL_SECONDS,
     },
     "BullMQ worker started"
   );

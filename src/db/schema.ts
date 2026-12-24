@@ -15,6 +15,7 @@ import {
 import { citext } from "./custom-types";
 import type {
   BlockData,
+  BlockGateConfig,
   BlockType,
   CustomStyles,
   ProfileSettings,
@@ -391,6 +392,9 @@ export const blocks = pgTable(
     }),
     data: jsonb("data").$type<BlockData>().notNull(),
     customStyles: jsonb("custom_styles").$type<CustomStyles>(),
+    gateConfig: jsonb("gate_config").$type<BlockGateConfig>(),
+    publishAt: timestamp("publish_at", { withTimezone: true }),
+    unpublishAt: timestamp("unpublish_at", { withTimezone: true }),
     isHidden: boolean("is_hidden").notNull().default(false),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -399,6 +403,7 @@ export const blocks = pgTable(
   (table) => [
     index("blocks_profile_order_idx").on(table.profileId, table.orderKey),
     index("blocks_profile_deleted_idx").on(table.profileId, table.deletedAt),
+    index("blocks_schedule_window_idx").on(table.publishAt, table.unpublishAt),
   ]
 );
 

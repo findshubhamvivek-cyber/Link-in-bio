@@ -14,6 +14,8 @@ export const QUEUE_NAMES = {
   ACCOUNT_HARD_DELETE: "account-hard-delete",
   SAFE_BROWSING_CHECK: "safe-browsing-check",
   BLOCK_TRASH_CLEANUP: "block-trash-cleanup",
+  SCHEDULE_PURGE: "schedule-purge",
+  SCHEDULE_RECONCILE: "schedule-reconcile",
 } as const;
 
 export interface ImageProcessingJobData {
@@ -23,6 +25,13 @@ export interface ImageProcessingJobData {
 export interface LinkScanJobData {
   blockId: string;
   url: string;
+}
+
+export interface SchedulePurgeJobData {
+  profileId: string;
+  slug: string;
+  blockId: string;
+  edge: "publish" | "unpublish";
 }
 
 export interface ScheduledTriggerJobData {
@@ -156,6 +165,20 @@ export function getSafeBrowsingCheckQueue(): Queue<ScheduledTriggerJobData> {
 export function getBlockTrashCleanupQueue(): Queue<ScheduledTriggerJobData> {
   return getOrCreateQueue<ScheduledTriggerJobData>(
     QUEUE_NAMES.BLOCK_TRASH_CLEANUP,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getSchedulePurgeQueue(): Queue<SchedulePurgeJobData> {
+  return getOrCreateQueue<SchedulePurgeJobData>(
+    QUEUE_NAMES.SCHEDULE_PURGE,
+    getDefaultQueueJobOptions()
+  );
+}
+
+export function getScheduleReconcileQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.SCHEDULE_RECONCILE,
     getScheduledQueueJobOptions(2)
   );
 }

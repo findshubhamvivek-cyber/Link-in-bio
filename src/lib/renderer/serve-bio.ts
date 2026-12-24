@@ -13,7 +13,12 @@ import { getAllowedFrameOrigins } from "@/lib/renderer/embeds";
 import { renderPublicBioHtml, renderUnavailableHtml } from "@/lib/renderer/html";
 import { getPixelCspOrigins } from "@/lib/renderer/pixels";
 import { buildProfileViewModel } from "@/lib/renderer/view-model";
-import { migrateBlockData, migrateTheme, migrateVcardConfig } from "@/lib/schemas/bio";
+import {
+  migrateBlockData,
+  migrateTheme,
+  migrateVcardConfig,
+  sanitizeGateForClient,
+} from "@/lib/schemas/bio";
 import { isWorkspaceFullAccess } from "@/server/trpc/routers/workspace";
 
 function buildPublicCsp(options: {
@@ -274,25 +279,33 @@ export async function renderBioResponseForSlug(
     })),
     activeTabSlug: requestedTabSlug,
     allowDirectTabUrls,
-    blocks: profileBlocks.map((b) => ({
-      id: b.id,
-      tabId: b.tabId,
-      parentFolderId: b.parentFolderId,
-      type: b.type,
-      layout: b.layout,
-      title: b.title,
-      url: b.url,
-      thumbnailUrl: b.thumbnailUploadId ? (thumbUrlById.get(b.thumbnailUploadId) ?? null) : null,
-      fileUploadId: b.fileUploadId,
-      fileMeta: b.fileUploadId ? (fileMetaById.get(b.fileUploadId) ?? null) : null,
-      data: migrateBlockData(b.type, b.data),
-      customStyles: b.customStyles,
-      isHidden: b.isHidden,
-    })),
+    blocks: profileBlocks.map((b) => {
+      const gate = sanitizeGateForClient(b.gateConfig);
+      return {
+        id: b.id,
+        tabId: b.tabId,
+        parentFolderId: b.parentFolderId,
+        type: b.type,
+        layout: b.layout,
+        title: b.title,
+        // Never emit gated destination URLs or private file IDs in cached edge HTML
+        url: gate ? null : b.url,
+        thumbnailUrl: b.thumbnailUploadId ? (thumbUrlById.get(b.thumbnailUploadId) ?? null) : null,
+        fileUploadId: gate ? null : b.fileUploadId,
+        fileMeta: b.fileUploadId ? (fileMetaById.get(b.fileUploadId) ?? null) : null,
+        data: migrateBlockData(b.type, b.data),
+        customStyles: b.customStyles,
+        gate,
+        publishAt: b.publishAt ? b.publishAt.toISOString() : null,
+        unpublishAt: b.unpublishAt ? b.unpublishAt.toISOString() : null,
+        isHidden: b.isHidden,
+      };
+    }),
     mode: mode as "FULL" | "LITE",
     appName: env.APP_NAME,
     publicBaseUrl: env.PUBLIC_URL,
     liteMaxLinks: env.LITE_MAX_LINKS,
+    now,
   };
 
   const vm = buildProfileViewModel(renderInput);

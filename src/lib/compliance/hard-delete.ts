@@ -16,6 +16,7 @@ import {
 import { markWorkspaceProfilesDirty } from "@/lib/billing/plans";
 import { escapeFormulaSafeCsvCell } from "@/lib/forms/csv";
 import { logger } from "@/lib/logger";
+import { sanitizeGateForClient, type PublicGateSummary } from "@/lib/schemas/bio";
 import {
   createR2StorageAdapter,
   isPrivateFileStorageConfigured,
@@ -76,6 +77,9 @@ export interface ExportedAccountBundle {
       title: string;
       url: string | null;
       isHidden: boolean;
+      publishAt: string | null;
+      unpublishAt: string | null;
+      gate: PublicGateSummary | null;
       deletedAt: string | null;
       orderKey: string;
       data: unknown;
@@ -269,6 +273,9 @@ export async function exportUserAccountData(
         title: b.title,
         url: b.url,
         isHidden: b.isHidden,
+        publishAt: b.publishAt ? b.publishAt.toISOString() : null,
+        unpublishAt: b.unpublishAt ? b.unpublishAt.toISOString() : null,
+        gate: sanitizeGateForClient(b.gateConfig),
         deletedAt: b.deletedAt ? b.deletedAt.toISOString() : null,
         orderKey: b.orderKey,
         data: b.data,

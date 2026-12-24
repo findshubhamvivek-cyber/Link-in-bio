@@ -8,6 +8,7 @@ import { sendEmail } from "@/lib/email";
 import { validateFormSubmissionAgainstSchema } from "@/lib/forms/csv";
 import { logger } from "@/lib/logger";
 import { migrateBlockData, type FormBlockData } from "@/lib/schemas/bio";
+import { isBlockWithinScheduleWindow } from "@/lib/scheduling/schedule-purge";
 import { extractClientIp, hashIpDaily } from "@/lib/trust/crypto";
 import { checkRateLimit } from "@/lib/trust/rate-limit";
 import { verifyTurnstileToken } from "@/lib/trust/turnstile";
@@ -121,7 +122,8 @@ export async function handlePublicFormSubmit(
     !record ||
     record.profile.isSuspended ||
     record.workspace.subscriptionStatus === "PROSPECT" ||
-    !isWorkspaceFullAccess(record.workspace, now)
+    !isWorkspaceFullAccess(record.workspace, now) ||
+    !isBlockWithinScheduleWindow(record.block, now)
   ) {
     return NextResponse.json(
       { error: "Form is currently unavailable." },

@@ -195,6 +195,75 @@ export const customStylesSchema = z
 
 export type CustomStyles = z.infer<typeof customStylesSchema>;
 
+export const gateTypeSchema = z.enum(["password", "age", "confirmation", "lead"]);
+export type GateType = z.infer<typeof gateTypeSchema>;
+
+export const blockGateConfigSchema = z
+  .object({
+    v: z.literal(1),
+    type: gateTypeSchema,
+    passwordHash: z.string().min(16).max(512).optional(),
+    hint: z.string().trim().max(120).optional(),
+    minAge: z.number().int().min(13).max(25).optional(),
+    confirmLabel: z.string().trim().max(120).optional(),
+    leadPrompt: z.string().trim().max(160).optional(),
+    requireName: z.boolean().optional(),
+  })
+  .strict();
+
+export type BlockGateConfig = z.infer<typeof blockGateConfigSchema>;
+
+export const gateInputSchema = z
+  .object({
+    type: z.enum(["none", "password", "age", "confirmation", "lead"]),
+    password: z.string().max(256).optional(),
+    hint: z.string().trim().max(120).optional(),
+    minAge: z.number().int().min(13).max(25).optional(),
+    confirmLabel: z.string().trim().max(120).optional(),
+    leadPrompt: z.string().trim().max(160).optional(),
+    requireName: z.boolean().optional(),
+  })
+  .strict();
+
+export type BlockGateInput = z.infer<typeof gateInputSchema>;
+
+export interface PublicGateSummary {
+  type: GateType;
+  hasPassword?: boolean;
+  hint?: string;
+  minAge?: number;
+  confirmLabel?: string;
+  leadPrompt?: string;
+  requireName?: boolean;
+}
+
+/**
+ * Strips passwordHash before exposing gate metadata to Studio, public HTML, or account exports.
+ */
+export function sanitizeGateForClient(
+  raw: BlockGateConfig | null | undefined
+): PublicGateSummary | null {
+  if (!raw) return null;
+  const parsed = blockGateConfigSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const g = parsed.data;
+  return {
+    type: g.type,
+    ...(g.type === "password" ? { hasPassword: Boolean(g.passwordHash) } : {}),
+    ...(g.hint ? { hint: g.hint } : {}),
+    ...(g.type === "age" ? { minAge: g.minAge ?? 18 } : {}),
+    ...(g.type === "confirmation"
+      ? { confirmLabel: g.confirmLabel || "I confirm I want to view this content" }
+      : {}),
+    ...(g.type === "lead"
+      ? {
+          leadPrompt: g.leadPrompt || "Enter your email to unlock",
+          requireName: Boolean(g.requireName),
+        }
+      : {}),
+  };
+}
+
 const LINK_LAYOUT_IDS = (
   blockCatalogData as { linkLayouts: Array<{ id: string }> }
 ).linkLayouts.map((item) => item.id) as [string, ...string[]];

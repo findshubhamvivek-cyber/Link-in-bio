@@ -4,8 +4,10 @@ import type {
   BlockData,
   BlockType,
   CustomStyles,
+  PublicGateSummary,
   ThemeConfig,
 } from "@/lib/schemas/bio";
+import { isBlockWithinScheduleWindow } from "@/lib/scheduling/window";
 
 export interface RenderableTab {
   id: string;
@@ -34,6 +36,9 @@ export interface RenderableBlock {
   fileMeta?: RenderableFileMeta | null;
   data: BlockData;
   customStyles: CustomStyles | null;
+  gate?: PublicGateSummary | null;
+  publishAt?: Date | string | null;
+  unpublishAt?: Date | string | null;
   isHidden: boolean;
 }
 
@@ -61,6 +66,7 @@ export interface ProfileRenderModelInput {
   publicBaseUrl: string;
   liteMaxLinks: number;
   isPreview?: boolean;
+  now?: Date;
 }
 
 export type RenderNode =
@@ -88,7 +94,10 @@ export function selectLiteBlocks(
   liteLinkIds: string[],
   liteMaxLinks: number
 ): RenderableBlock[] {
-  const visible = blocks.filter((b) => !b.isHidden);
+  // Lite mode excludes scheduled blocks and gated blocks per v1.1 degradation rules
+  const visible = blocks.filter(
+    (b) => !b.isHidden && !b.gate && !b.publishAt && !b.unpublishAt
+  );
   const socials = visible.filter((b) => b.type === "SOCIALS").slice(0, 1);
   const linkBlocks = visible.filter((b) => b.type === "LINK");
 
@@ -236,7 +245,10 @@ export function buildProfileViewModel(input: ProfileRenderModelInput) {
     );
     renderNodes = visibleBlocks.map((block) => ({ kind: "block", block }));
   } else {
-    visibleBlocks = input.blocks.filter((b) => !b.isHidden);
+    const evalNow = input.now ?? new Date();
+    visibleBlocks = input.blocks.filter(
+      (b) => !b.isHidden && (input.isPreview || isBlockWithinScheduleWindow(b, evalNow))
+    );
 
     let flowBlocks = visibleBlocks;
     if (socialsPosition === "top" || socialsPosition === "bottom") {
@@ -302,6 +314,7 @@ export function buildProfileViewModel(input: ProfileRenderModelInput) {
   const hasForm = !isLite && visibleBlocks.some((b) => b.type === "FORM");
   const hasTabs = !isLite && tabSections.length >= 2;
   const hasPopup = !isLite && Boolean(popupBlock);
+  const hasGates = !isLite && visibleBlocks.some((b) => Boolean(b.gate));
 
   const radiusClass =
     isLite || theme.buttonRadius === "lg"
@@ -357,6 +370,7 @@ export function buildProfileViewModel(input: ProfileRenderModelInput) {
     hasForm,
     hasTabs,
     hasPopup,
+    hasGates,
     radiusClass,
     buttonVariantClass,
     signupRefUrl,
