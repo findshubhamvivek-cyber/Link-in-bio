@@ -92,6 +92,36 @@ export function proxy(request: NextRequest) {
 
   const isAppHost = Boolean(appHost) && requestHost === appHost;
   const isPublicHost = Boolean(publicHost) && requestHost === publicHost;
+  const isLoopbackHost =
+    !requestHost ||
+    requestHost === "localhost" ||
+    requestHost === "127.0.0.1" ||
+    requestHost === "::1" ||
+    requestHost === "[::1]";
+
+  const isRsc =
+    Boolean(request.headers.get("rsc")) || request.nextUrl.searchParams.has("_rsc");
+
+  // Zero-IO custom domain routing: synchronously rewrite unknown hosts to /custom-host
+  if (!isAppHost && !isPublicHost && !isLoopbackHost) {
+    const rewriteUrl = request.nextUrl.clone();
+    rewriteUrl.pathname = "/custom-host";
+    const forwardedHeaders = new Headers(request.headers);
+    forwardedHeaders.set("x-ll-custom-host", requestHost);
+    forwardedHeaders.set("x-ll-custom-path", pathname);
+    if (isRsc) {
+      forwardedHeaders.delete("rsc");
+      forwardedHeaders.set("x-ll-rsc-bypass", "1");
+    }
+    const response = NextResponse.rewrite(rewriteUrl, {
+      request: { headers: forwardedHeaders },
+    });
+    if (isRsc) {
+      response.headers.set("Cache-Control", "private, no-store");
+      response.headers.set("X-RSC-Bypass", "1");
+    }
+    return response;
+  }
 
   if (isAppHost) {
     if (pathname === "/") {
@@ -105,9 +135,6 @@ export function proxy(request: NextRequest) {
   if (isPublicHost && matchesPrefix(pathname, APP_ONLY_PREFIXES) && appOrigin) {
     return NextResponse.redirect(`${appOrigin}${pathname}${search}`);
   }
-
-  const isRsc =
-    Boolean(request.headers.get("rsc")) || request.nextUrl.searchParams.has("_rsc");
 
   if (!matchesPrefix(pathname, APP_ONLY_PREFIXES)) {
     const slugRegex = buildPathnameSlugRegex();

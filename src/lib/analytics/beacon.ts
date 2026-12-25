@@ -67,9 +67,16 @@ export const beaconPayloadSchema = z.object({
   r: z.string().max(512).optional().nullable(),
 });
 
+export type AnalyticsEventKind =
+  | "VIEW"
+  | "CLICK"
+  | "LITE_REFERRAL"
+  | "SHORTLINK_CLICK"
+  | "QR_SCAN";
+
 export interface QueuedAnalyticsEvent {
   profileId: string;
-  eventType: "VIEW" | "CLICK" | "LITE_REFERRAL";
+  eventType: AnalyticsEventKind;
   blockId: string | null;
   pageMode: "FULL" | "LITE";
   referrerHost: string;
@@ -156,3 +163,47 @@ export async function ingestAnalyticsBeacon(input: {
 
   return { accepted: true };
 }
+
+/**
+ * Server-side analytics enqueue for SHORTLINK_CLICK and QR_SCAN redirects.
+ * Bot-filtered, zero cookies, non-blocking Redis list push for 5-second worker flush.
+ */
+export async function enqueueServerAnalyticsEvent(input: {
+  profileId: string;
+  eventType: "SHORTLINK_CLICK" | "QR_SCAN";
+  targetId?: string | null;
+  pageMode: "FULL" | "LITE";
+  headers: Headers;
+  now?: Date;
+  queueRedis?: Redis;
+  listKey?: string;
+}): Promise<boolean> {
+  const userAgent = input.headers.get("user-agent") ?? "";
+  if (userAgent.trim().length > 0 && isBotUserAgent(userAgent)) {
+    return false;
+  }
+
+  const env = getEnv();
+  const now = input.now ?? new Date();
+  const rawCountry = input.headers.get("cf-ipcountry")?.trim().toUpperCase() ?? null;
+  const countryCode =
+    rawCountry && /^[A-Z]{2}$/.test(rawCountry) && rawCountry !== "XX"
+      ? rawCountry
+      : null;
+
+  const event: QueuedAnalyticsEvent = {
+    profileId: input.profileId,
+    eventType: input.eventType,
+    blockId: input.targetId ?? null,
+    pageMode: input.pageMode,
+    referrerHost: normalizeReferrerHost(input.headers.get("referer")),
+    countryCode,
+    deviceType: classifyDeviceType(userAgent || "Mozilla/5.0"),
+    occurredAt: now.toISOString(),
+  };
+
+  const queueRedis = input.queueRedis ?? getQueueRedis();
+  await queueRedis.rpush(input.listKey ?? env.ANALYTICS_REDIS_LIST_KEY, JSON.stringify(event));
+  return true;
+}
+

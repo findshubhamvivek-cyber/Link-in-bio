@@ -14,6 +14,7 @@ import { reconcileAllDodoSubscriptions } from "@/lib/billing/webhooks";
 import { purgeExpiredTrashedBlocks } from "@/lib/blocks/trash-cleanup";
 import { flushDirtyCacheTags } from "@/lib/cache/purge-batcher";
 import { purgeExpiredDeletedAccounts } from "@/lib/compliance/hard-delete";
+import { pollPendingCustomDomains } from "@/lib/domains/cloudflare-saas";
 import { recycleExpiredProspects } from "@/lib/growth/prospect-cleanup";
 import { logger } from "@/lib/logger";
 import { closeRedis } from "@/lib/redis";
@@ -21,6 +22,7 @@ import {
   processSchedulePurgeJob,
   reconcileRecentlyTriggeredSchedules,
 } from "@/lib/scheduling/schedule-purge";
+import { rescanActiveShortLinks } from "@/lib/shortlinks/service";
 import { runWeeklySafeBrowsingSelfCheck } from "@/lib/trust/safe-browsing-check";
 import { processUploadedImage } from "./processors/image-processor";
 import { processLinkScanJob } from "./processors/link-scan-processor";
@@ -33,11 +35,13 @@ import {
   getBlockTrashCleanupQueue,
   getBullConnectionConfig,
   getCachePurgeQueue,
+  getDomainVerifyQueue,
   getEntitlementLifecycleQueue,
   getProspectCleanupQueue,
   getReminderSweeperQueue,
   getSafeBrowsingCheckQueue,
   getScheduleReconcileQueue,
+  getShortlinkRescanQueue,
   QUEUE_NAMES,
   type ImageProcessingJobData,
   type LinkScanJobData,
@@ -166,6 +170,22 @@ async function startWorker() {
     { connection, concurrency: 1 }
   );
 
+  const domainVerifyWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.DOMAIN_VERIFY,
+    async () => {
+      await pollPendingCustomDomains();
+    },
+    { connection, concurrency: 1 }
+  );
+
+  const shortlinkRescanWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.SHORTLINK_RESCAN,
+    async () => {
+      await rescanActiveShortLinks();
+    },
+    { connection, concurrency: 1 }
+  );
+
   await Promise.all([
     getCachePurgeQueue().upsertJobScheduler(
       "cloudflare-purge-batcher",
@@ -222,6 +242,16 @@ async function startWorker() {
       { every: env.SCHEDULE_RECONCILE_INTERVAL_SECONDS * 1000 },
       { name: "reconcile-scheduled-blocks", data: { trigger: "scheduled" } }
     ),
+    getDomainVerifyQueue().upsertJobScheduler(
+      "custom-domain-verify-poll",
+      { every: env.DOMAIN_VERIFY_POLL_INTERVAL_SECONDS * 1000 },
+      { name: "poll-pending-domains", data: { trigger: "scheduled" } }
+    ),
+    getShortlinkRescanQueue().upsertJobScheduler(
+      "shortlink-webrisk-rescan-daily",
+      { every: env.SHORTLINK_RESCAN_INTERVAL_SECONDS * 1000 },
+      { name: "rescan-active-shortlinks", data: { trigger: "scheduled" } }
+    ),
   ]);
 
   const allWorkers = [
@@ -239,6 +269,8 @@ async function startWorker() {
     blockTrashCleanupWorker,
     schedulePurgeWorker,
     scheduleReconcileWorker,
+    domainVerifyWorker,
+    shortlinkRescanWorker,
   ];
 
   for (const worker of allWorkers) {
@@ -256,6 +288,8 @@ async function startWorker() {
       reminderRetryIntervalSeconds: env.REMINDER_RETRY_INTERVAL_SECONDS,
       billingReconcileIntervalSeconds: env.BILLING_RECONCILE_INTERVAL_SECONDS,
       scheduleReconcileIntervalSeconds: env.SCHEDULE_RECONCILE_INTERVAL_SECONDS,
+      domainVerifyPollIntervalSeconds: env.DOMAIN_VERIFY_POLL_INTERVAL_SECONDS,
+      shortlinkRescanIntervalSeconds: env.SHORTLINK_RESCAN_INTERVAL_SECONDS,
     },
     "BullMQ worker started"
   );

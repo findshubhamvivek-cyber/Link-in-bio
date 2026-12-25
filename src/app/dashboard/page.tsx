@@ -15,6 +15,7 @@ import {
   getSocialPlatformOptions,
   getThemePresets,
 } from "@/lib/renderer/presets";
+import { getQrStyleCatalog } from "@/lib/schemas/growth-tools";
 
 export const metadata: Metadata = {
   title: "Studio",
@@ -24,6 +25,7 @@ const VALID_TABS = new Set<StudioTab>([
   "content",
   "appearance",
   "analytics",
+  "tools",
   "settings",
   "billing",
 ]);
@@ -81,6 +83,7 @@ export default async function DashboardPage({
       linkLayouts={catalog.linkLayouts}
       socialPlatforms={getSocialPlatformOptions()}
       embedProviders={getEmbedProviders()}
+      qrStyleCatalog={getQrStyleCatalog()}
     />
   );
 }

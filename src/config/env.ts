@@ -222,6 +222,29 @@ const serverEnvSchema = z.object({
     .min(60)
     .max(3600)
     .default(300),
+
+  // Release v1.1 Phase 3: Custom Domains (Cloudflare for SaaS), QR Studio & Branded Shortlinks
+  CF_SAAS_FALLBACK_ORIGIN: optionalNonEmpty,
+  DOMAIN_CACHE_TTL_SECONDS: z.coerce.number().int().min(10).max(3600).default(60),
+  DOMAIN_NEGATIVE_CACHE_TTL_SECONDS: z.coerce.number().int().min(5).max(600).default(30),
+  DOMAIN_VERIFY_POLL_INTERVAL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(30)
+    .max(3600)
+    .default(120),
+  SHORTLINK_RESCAN_INTERVAL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(300)
+    .max(604800)
+    .default(86400),
+  MAX_CUSTOM_DOMAINS_PRO: z.coerce.number().int().min(1).max(50).default(5),
+  MAX_SHORTLINKS_PER_WORKSPACE: z.coerce.number().int().min(10).max(10000).default(500),
+  MAX_QR_CODES_PER_WORKSPACE: z.coerce.number().int().min(10).max(2000).default(100),
+  SHORTLINK_CODE_MIN_LENGTH: z.coerce.number().int().min(2).max(16).default(3),
+  SHORTLINK_CODE_MAX_LENGTH: z.coerce.number().int().min(8).max(64).default(32),
+  QR_MIN_CONTRAST_RATIO: z.coerce.number().min(1.5).max(10).default(3.0),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

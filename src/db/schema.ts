@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
   index,
@@ -24,6 +25,7 @@ import type {
   TrackingPixelsConfig,
   VcardConfig,
 } from "@/lib/schemas/bio";
+import type { QrDesignConfig } from "@/lib/schemas/growth-tools";
 
 export const userRoleEnum = pgEnum("user_role", ["USER", "ADMIN"]);
 export const planTierEnum = pgEnum("plan_tier", ["STARTER", "PRO"]);
@@ -98,8 +100,26 @@ export const analyticsEventTypeEnum = pgEnum("analytics_event_type", [
   "VIEW",
   "CLICK",
   "LITE_REFERRAL",
+  "SHORTLINK_CLICK",
+  "QR_SCAN",
 ]);
 export const analyticsPageModeEnum = pgEnum("analytics_page_mode", ["FULL", "LITE"]);
+export const customDomainTargetEnum = pgEnum("custom_domain_target", [
+  "PROFILE",
+  "SHORTLINK",
+]);
+export const customDomainStatusEnum = pgEnum("custom_domain_status", [
+  "PENDING_DNS",
+  "PENDING_SSL",
+  "ACTIVE",
+  "FAILED",
+]);
+export const qrTargetTypeEnum = pgEnum("qr_target_type", [
+  "PROFILE",
+  "BLOCK",
+  "SHORTLINK",
+  "CUSTOM_URL",
+]);
 
 export interface TemplateBlockSnapshot {
   type: BlockType;
@@ -702,3 +722,86 @@ export const analyticsHourlyRollups = pgTable(
     index("analytics_hourly_profile_bucket_idx").on(table.profileId, table.bucketHour),
   ]
 );
+
+// Release v1.1 Phase 3: Custom Domains (Cloudflare for SaaS), Branded Shortlinks & QR Studio
+export const customDomains = pgTable(
+  "custom_domains",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    profileId: uuid("profile_id").references(() => profiles.id, { onDelete: "set null" }),
+    hostname: citext("hostname").notNull().unique(),
+    targetType: customDomainTargetEnum("target_type").notNull().default("PROFILE"),
+    status: customDomainStatusEnum("status").notNull().default("PENDING_DNS"),
+    sslStatus: text("ssl_status").notNull().default("initializing"),
+    cfHostnameId: text("cf_hostname_id"),
+    txtName: text("txt_name"),
+    txtValue: text("txt_value"),
+    cnameTarget: text("cname_target").notNull(),
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("custom_domains_workspace_idx").on(table.workspaceId),
+    index("custom_domains_status_idx").on(table.status),
+  ]
+);
+
+export const shortLinks = pgTable(
+  "short_links",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    profileId: uuid("profile_id").references(() => profiles.id, { onDelete: "set null" }),
+    domainId: uuid("domain_id").references(() => customDomains.id, { onDelete: "set null" }),
+    code: citext("code").notNull(),
+    title: text("title").notNull().default(""),
+    destinationUrl: text("destination_url").notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    clickCount: integer("click_count").notNull().default(0),
+    lastVerdict: linkVerdictEnum("last_verdict").notNull().default("SAFE"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("short_links_domain_code_uidx")
+      .on(table.domainId, table.code)
+      .where(sql`${table.domainId} IS NOT NULL`),
+    uniqueIndex("short_links_platform_code_uidx")
+      .on(table.code)
+      .where(sql`${table.domainId} IS NULL`),
+    index("short_links_workspace_idx").on(table.workspaceId),
+  ]
+);
+
+export const qrCodes = pgTable(
+  "qr_codes",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    profileId: uuid("profile_id").references(() => profiles.id, { onDelete: "set null" }),
+    shortLinkId: uuid("short_link_id").references(() => shortLinks.id, {
+      onDelete: "set null",
+    }),
+    name: text("name").notNull(),
+    isDynamic: boolean("is_dynamic").notNull().default(true),
+    shortCode: citext("short_code").unique(),
+    targetType: qrTargetTypeEnum("target_type").notNull().default("PROFILE"),
+    destinationUrl: text("destination_url").notNull(),
+    design: jsonb("design").$type<QrDesignConfig>().notNull(),
+    scanCount: integer("scan_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("qr_codes_workspace_idx").on(table.workspaceId)]
+);
+

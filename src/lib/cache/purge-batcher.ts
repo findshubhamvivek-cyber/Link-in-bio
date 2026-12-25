@@ -44,6 +44,23 @@ export async function markProfileDirty(input: {
   return tags;
 }
 
+export async function markDomainDirty(input: {
+  domainId: string;
+  redis?: Redis;
+  redisKey?: string;
+}): Promise<string> {
+  const env = getEnv();
+  const redis = input.redis ?? getQueueRedis();
+  const key = input.redisKey ?? env.CF_DIRTY_TAGS_REDIS_KEY;
+  const tag = `d-${input.domainId}`;
+  try {
+    await redis.sadd(key, tag);
+  } catch (error) {
+    logger.error({ err: error, tag }, "Failed to enqueue dirty custom domain cache tag");
+  }
+  return tag;
+}
+
 export async function getPurgeBacklogSize(redis?: Redis): Promise<number> {
   const env = getEnv();
   const client = redis ?? getQueueRedis();

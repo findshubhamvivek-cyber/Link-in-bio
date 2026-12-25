@@ -11,7 +11,13 @@ import type {
   VcardConfig,
 } from "@/lib/schemas/bio";
 
-export type StudioTab = "content" | "appearance" | "analytics" | "settings" | "billing";
+export type StudioTab =
+  | "content"
+  | "appearance"
+  | "analytics"
+  | "tools"
+  | "settings"
+  | "billing";
 
 export interface StudioProfileTab {
   id: string;

@@ -36,6 +36,13 @@
       "when": 1798060815360,
       "tag": "0004_v1_1_scheduling_gates",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798230590702,
+      "tag": "0005_v1_1_domains_qr_shortlinks",
+      "breakpoints": true
     }
   ]
 }

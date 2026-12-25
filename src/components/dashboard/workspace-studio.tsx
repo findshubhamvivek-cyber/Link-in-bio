@@ -13,6 +13,7 @@ import {
   Monitor,
   Palette,
   Plus,
+  QrCode,
   Settings,
   Shield,
   Smartphone,
@@ -38,6 +39,7 @@ import type {
   TrackingPixelsConfig,
   VcardConfig,
 } from "@/lib/schemas/bio";
+import type { QrStyleCatalog } from "@/lib/schemas/growth-tools";
 import { useTRPC } from "@/trpc/client";
 import { AnalyticsPanel } from "./analytics-panel";
 import { AppearancePanel } from "./appearance-panel";
@@ -48,6 +50,7 @@ import {
   type UpdateBlockPayload,
 } from "./block-editor-panel";
 import { FormSubmissionsDrawer } from "./form-submissions-drawer";
+import { GrowthToolsPanel } from "./growth-tools-panel";
 import { SettingsPanel } from "./settings-panel";
 import { TabsAndTrashBar } from "./tabs-and-trash-bar";
 import type { StudioBlock, StudioTab } from "./types";
@@ -75,6 +78,7 @@ interface WorkspaceStudioProps {
   linkLayouts: LinkLayoutOption[];
   socialPlatforms: SocialPlatformOption[];
   embedProviders: EmbedProviderSpec[];
+  qrStyleCatalog: QrStyleCatalog;
 }
 
 export function WorkspaceStudio({
@@ -92,6 +96,7 @@ export function WorkspaceStudio({
   linkLayouts,
   socialPlatforms,
   embedProviders,
+  qrStyleCatalog,
 }: WorkspaceStudioProps) {
   const router = useRouter();
   const trpc = useTRPC();
@@ -781,8 +786,11 @@ export function WorkspaceStudio({
                       { id: "content", label: "Content", icon: Layers },
                       { id: "appearance", label: "Appearance", icon: Palette },
                       { id: "analytics", label: "Analytics", icon: BarChart3 },
-                      { id: "settings", label: "Settings", icon: Settings },
                     ] as const)
+                  : []),
+                { id: "tools", label: "Tools", icon: QrCode },
+                ...(activeProfile
+                  ? ([{ id: "settings", label: "Settings", icon: Settings }] as const)
                   : []),
                 { id: "billing", label: "Billing", icon: CreditCard },
               ] as const
@@ -804,7 +812,10 @@ export function WorkspaceStudio({
           </div>
         </div>
 
-        {profilesQuery.isLoading && !activeProfile && activeTab !== "billing" ? (
+        {profilesQuery.isLoading &&
+        !activeProfile &&
+        activeTab !== "billing" &&
+        activeTab !== "tools" ? (
           <Card className="mb-8 p-8 text-center text-sm text-[var(--color-ink-secondary)]">
             Loading your workspace...
           </Card>
@@ -812,7 +823,8 @@ export function WorkspaceStudio({
 
         {((!profilesQuery.isLoading && profilesList.length === 0) || showCreateProfile) &&
         canCreateMoreProfiles &&
-        activeTab !== "billing" ? (
+        activeTab !== "billing" &&
+        activeTab !== "tools" ? (
           <Card className="mb-8 max-w-2xl p-6">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -960,6 +972,22 @@ export function WorkspaceStudio({
           </Card>
         ) : null}
 
+        {activeTab === "tools" ? (
+          <GrowthToolsPanel
+            profiles={profilesList.map((p) => ({
+              id: p.id,
+              slug: p.slug,
+              displayName: p.displayName,
+            }))}
+            activeProfileId={activeProfileId}
+            isProPlan={isProPlan}
+            isLiteMode={isLiteMode}
+            publicBaseUrl={publicBaseUrl}
+            qrStyleCatalog={qrStyleCatalog}
+            onOpenBilling={() => setActiveTab("billing")}
+          />
+        ) : null}
+
         {!activeProfile && activeTab === "billing" ? (
           <div className="max-w-3xl">
             <BillingPanel
@@ -969,7 +997,7 @@ export function WorkspaceStudio({
           </div>
         ) : null}
 
-        {activeProfile && effectiveTheme ? (
+        {activeProfile && effectiveTheme && activeTab !== "tools" ? (
           <div className="grid items-start gap-8 lg:grid-cols-12">
             {/* Left Editor Pane */}
             <div className="lg:col-span-7">

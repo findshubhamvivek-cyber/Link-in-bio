@@ -4,16 +4,24 @@ import { getDb, type Database } from "@/db";
 import {
   analyticsHourlyRollups,
   blocks,
+  customDomains,
   formSubmissions,
   profiles,
   profileTabs,
   promoGrants,
+  qrCodes,
   sessions,
+  shortLinks,
   uploads,
   users,
   workspaces,
 } from "@/db/schema";
 import { markWorkspaceProfilesDirty } from "@/lib/billing/plans";
+import { markDomainDirty } from "@/lib/cache/purge-batcher";
+import {
+  deleteCloudflareCustomHostname,
+  invalidateCustomDomainCache,
+} from "@/lib/domains/cloudflare-saas";
 import { escapeFormulaSafeCsvCell } from "@/lib/forms/csv";
 import { logger } from "@/lib/logger";
 import { sanitizeGateForClient, type PublicGateSummary } from "@/lib/schemas/bio";
@@ -92,6 +100,33 @@ export interface ExportedAccountBundle {
     email: string | null;
     answers: Record<string, string>;
     sourceType: string;
+    createdAt: string;
+  }>;
+  customDomains: Array<{
+    id: string;
+    hostname: string;
+    targetType: string;
+    status: string;
+    profileId: string | null;
+    createdAt: string;
+  }>;
+  shortLinks: Array<{
+    id: string;
+    code: string;
+    title: string;
+    destinationUrl: string;
+    isActive: boolean;
+    clickCount: number;
+    createdAt: string;
+  }>;
+  qrCodes: Array<{
+    id: string;
+    name: string;
+    isDynamic: boolean;
+    shortCode: string | null;
+    targetType: string;
+    destinationUrl: string;
+    scanCount: number;
     createdAt: string;
   }>;
   uploads: Array<{
@@ -183,6 +218,30 @@ export async function exportUserAccountData(
         .from(formSubmissions)
         .where(eq(formSubmissions.workspaceId, workspaceRow.id))
         .orderBy(asc(formSubmissions.createdAt))
+    : [];
+
+  const customDomainRows = workspaceRow
+    ? await db
+        .select()
+        .from(customDomains)
+        .where(eq(customDomains.workspaceId, workspaceRow.id))
+        .orderBy(asc(customDomains.createdAt))
+    : [];
+
+  const shortLinkRows = workspaceRow
+    ? await db
+        .select()
+        .from(shortLinks)
+        .where(eq(shortLinks.workspaceId, workspaceRow.id))
+        .orderBy(asc(shortLinks.createdAt))
+    : [];
+
+  const qrCodeRows = workspaceRow
+    ? await db
+        .select()
+        .from(qrCodes)
+        .where(eq(qrCodes.workspaceId, workspaceRow.id))
+        .orderBy(asc(qrCodes.createdAt))
     : [];
 
   const uploadRows = workspaceRow
@@ -289,6 +348,33 @@ export async function exportUserAccountData(
       answers: s.answers,
       sourceType: s.sourceType,
       createdAt: s.createdAt.toISOString(),
+    })),
+    customDomains: customDomainRows.map((d) => ({
+      id: d.id,
+      hostname: d.hostname,
+      targetType: d.targetType,
+      status: d.status,
+      profileId: d.profileId,
+      createdAt: d.createdAt.toISOString(),
+    })),
+    shortLinks: shortLinkRows.map((sl) => ({
+      id: sl.id,
+      code: sl.code,
+      title: sl.title,
+      destinationUrl: sl.destinationUrl,
+      isActive: sl.isActive,
+      clickCount: sl.clickCount,
+      createdAt: sl.createdAt.toISOString(),
+    })),
+    qrCodes: qrCodeRows.map((qr) => ({
+      id: qr.id,
+      name: qr.name,
+      isDynamic: qr.isDynamic,
+      shortCode: qr.shortCode,
+      targetType: qr.targetType,
+      destinationUrl: qr.destinationUrl,
+      scanCount: qr.scanCount,
+      createdAt: qr.createdAt.toISOString(),
     })),
     uploads: uploadRows.map((u) => ({
       id: u.id,
@@ -399,6 +485,14 @@ export async function softDeleteUserAccount(
 
   for (const ws of ownedWorkspaces) {
     await markWorkspaceProfilesDirty(db, ws.id);
+    const domainRows = await db
+      .select({ id: customDomains.id, hostname: customDomains.hostname })
+      .from(customDomains)
+      .where(eq(customDomains.workspaceId, ws.id));
+    for (const domain of domainRows) {
+      await invalidateCustomDomainCache(domain.hostname).catch(() => undefined);
+      await markDomainDirty({ domainId: domain.id });
+    }
   }
 
   return { deletedAt: now, hardDeleteAfter };
@@ -406,7 +500,7 @@ export async function softDeleteUserAccount(
 
 /**
  * Daily worker job: permanently deletes accounts whose soft-delete grace period has elapsed,
- * removing all associated Cloudflare R2 upload objects (public + private) first.
+ * removing all associated Cloudflare R2 upload objects (public + private) and custom hostnames first.
  */
 export async function purgeExpiredDeletedAccounts(
   options: {
@@ -464,6 +558,30 @@ export async function purgeExpiredDeletedAccounts(
       .where(eq(workspaces.ownerId, u.id));
 
     const workspaceIds = ownedWorkspaces.map((w) => w.id);
+
+    if (workspaceIds.length > 0) {
+      const domainRows = await db
+        .select({
+          id: customDomains.id,
+          hostname: customDomains.hostname,
+          cfHostnameId: customDomains.cfHostnameId,
+        })
+        .from(customDomains)
+        .where(inArray(customDomains.workspaceId, workspaceIds));
+
+      for (const domain of domainRows) {
+        if (domain.cfHostnameId) {
+          await deleteCloudflareCustomHostname(domain.cfHostnameId).catch((error) => {
+            logger.warn(
+              { err: error, domainId: domain.id, hostname: domain.hostname },
+              "Failed to delete Cloudflare custom hostname during account hard-delete"
+            );
+          });
+        }
+        await invalidateCustomDomainCache(domain.hostname).catch(() => undefined);
+        await markDomainDirty({ domainId: domain.id });
+      }
+    }
 
     if (workspaceIds.length > 0 && (storage || privateStorage)) {
       const uploadRows = await db

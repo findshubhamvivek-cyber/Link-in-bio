@@ -5,9 +5,12 @@ import { analyticsRouter } from "./routers/analytics";
 import { billingRouter } from "./routers/billing";
 import { blockRouter } from "./routers/block";
 import { couponRouter } from "./routers/coupon";
+import { domainRouter } from "./routers/domain";
 import { formRouter } from "./routers/form";
 import { profileRouter } from "./routers/profile";
+import { qrRouter } from "./routers/qr";
 import { reportRouter } from "./routers/report";
+import { shortlinkRouter } from "./routers/shortlink";
 import { tabRouter } from "./routers/tab";
 import { uploadRouter } from "./routers/upload";
 import { workspaceRouter } from "./routers/workspace";
@@ -18,6 +21,9 @@ export const appRouter = createTRPCRouter({
   block: blockRouter,
   tab: tabRouter,
   form: formRouter,
+  domain: domainRouter,
+  shortlink: shortlinkRouter,
+  qr: qrRouter,
   coupon: couponRouter,
   upload: uploadRouter,
   report: reportRouter,

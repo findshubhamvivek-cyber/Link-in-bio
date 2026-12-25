@@ -16,6 +16,8 @@ export const QUEUE_NAMES = {
   BLOCK_TRASH_CLEANUP: "block-trash-cleanup",
   SCHEDULE_PURGE: "schedule-purge",
   SCHEDULE_RECONCILE: "schedule-reconcile",
+  DOMAIN_VERIFY: "domain-verify",
+  SHORTLINK_RESCAN: "shortlink-rescan",
 } as const;
 
 export interface ImageProcessingJobData {
@@ -179,6 +181,20 @@ export function getSchedulePurgeQueue(): Queue<SchedulePurgeJobData> {
 export function getScheduleReconcileQueue(): Queue<ScheduledTriggerJobData> {
   return getOrCreateQueue<ScheduledTriggerJobData>(
     QUEUE_NAMES.SCHEDULE_RECONCILE,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getDomainVerifyQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.DOMAIN_VERIFY,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getShortlinkRescanQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.SHORTLINK_RESCAN,
     getScheduledQueueJobOptions(2)
   );
 }

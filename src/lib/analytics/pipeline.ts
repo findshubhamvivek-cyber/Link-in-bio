@@ -6,14 +6,14 @@ import { getDb, type Database } from "@/db";
 import { analyticsHourlyRollups, blocks, profiles } from "@/db/schema";
 import { logger } from "@/lib/logger";
 import { getQueueRedis } from "@/lib/redis";
-import type { QueuedAnalyticsEvent } from "./beacon";
+import type { AnalyticsEventKind, QueuedAnalyticsEvent } from "./beacon";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PARTITION_NAME_REGEX = /^analytics_events_(\d{4})_(\d{2})$/;
 
 const queuedEventSchema = z.object({
   profileId: z.string().uuid(),
-  eventType: z.enum(["VIEW", "CLICK", "LITE_REFERRAL"]),
+  eventType: z.enum(["VIEW", "CLICK", "LITE_REFERRAL", "SHORTLINK_CLICK", "QR_SCAN"]),
   blockId: z.string().uuid().nullable(),
   pageMode: z.enum(["FULL", "LITE"]),
   referrerHost: z.string().min(1).max(120),
@@ -224,7 +224,7 @@ export async function flushAnalyticsEventsBatch(
     {
       profileId: string;
       bucketHour: Date;
-      eventType: "VIEW" | "CLICK" | "LITE_REFERRAL";
+      eventType: AnalyticsEventKind;
       blockKey: string;
       pageMode: "FULL" | "LITE";
       referrerHost: string;

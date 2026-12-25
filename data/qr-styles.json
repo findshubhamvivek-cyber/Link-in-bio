@@ -1,0 +1,39 @@
+{
+  "moduleShapes": [
+    { "id": "square", "label": "Classic Square" },
+    { "id": "rounded", "label": "Soft Rounded" },
+    { "id": "dots", "label": "Dots" },
+    { "id": "diamond", "label": "Diamond" }
+  ],
+  "eyeFrameShapes": [
+    { "id": "square", "label": "Square" },
+    { "id": "rounded", "label": "Rounded" },
+    { "id": "circle", "label": "Circle" }
+  ],
+  "eyePupilShapes": [
+    { "id": "square", "label": "Square" },
+    { "id": "rounded", "label": "Rounded" },
+    { "id": "dot", "label": "Circle Dot" }
+  ],
+  "frameStyles": [
+    { "id": "none", "label": "No frame" },
+    { "id": "pill_bottom", "label": "Bottom pill caption" },
+    { "id": "card_badge", "label": "Framed card badge" }
+  ],
+  "colorPresets": [
+    { "id": "obsidian", "label": "Obsidian", "fgColor": "#222222", "fgGradientEnd": null, "bgColor": "#FFFFFF" },
+    { "id": "terracotta", "label": "Terracotta", "fgColor": "#B43E2D", "fgGradientEnd": "#E05A47", "bgColor": "#FFFFFF" },
+    { "id": "forest", "label": "Deep Forest", "fgColor": "#14452F", "fgGradientEnd": "#1E6B47", "bgColor": "#F7FBF8" },
+    { "id": "cobalt", "label": "Studio Cobalt", "fgColor": "#1E3A8A", "fgGradientEnd": "#2563EB", "bgColor": "#FFFFFF" },
+    { "id": "midnight", "label": "Midnight Invert", "fgColor": "#FFFFFF", "fgGradientEnd": null, "bgColor": "#18181B" }
+  ],
+  "defaults": {
+    "moduleShape": "rounded",
+    "eyeFrameShape": "rounded",
+    "eyePupilShape": "dot",
+    "fgColor": "#222222",
+    "bgColor": "#FFFFFF",
+    "frameStyle": "pill_bottom",
+    "frameLabel": "Scan to open"
+  }
+}
