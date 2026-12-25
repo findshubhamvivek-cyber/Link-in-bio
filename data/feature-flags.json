@@ -8,5 +8,10 @@
     "key": "web_risk_enforce_block",
     "enabled": true,
     "description": "Automatically blocks or disables outbound URLs flagged by Google Web Risk"
+  },
+  {
+    "key": "instagram_sync_enabled",
+    "enabled": false,
+    "description": "Enables Meta-approved Instagram Business auto-sync in Studio and workers"
   }
 ]

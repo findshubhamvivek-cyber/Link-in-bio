@@ -756,7 +756,7 @@ function renderNodeHtml(
           `<a href="${escapeHtml(item.extractedUrl || item.permalink)}" target="_blank" rel="noopener noreferrer nofollow" data-ll-block-id="${escapeHtml(block.id)}" class="ll-link-card ll-link-grid-card ${buttonVariantClass} ${defaultRadiusClass}"><img src="${escapeHtml(item.mediaUrl)}" alt="${escapeHtml(item.caption?.slice(0, 60) || "Instagram post")}" loading="lazy" class="ll-link-grid-media" /></a>`
       )
       .join("");
-    return `<div class="ll-link-grid ll-link-grid-${cols}">${cards}</div>`;
+    return `<section aria-label="${escapeHtml(block.title || "Instagram feed")}">${block.title ? `<h2 class="ll-text-heading" style="margin-bottom:8px">${escapeHtml(block.title)}</h2>` : ""}<div class="ll-link-grid ll-link-grid-${cols}">${cards}</div></section>`;
   }
 
   return "";

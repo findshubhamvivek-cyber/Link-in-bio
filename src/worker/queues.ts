@@ -18,6 +18,9 @@ export const QUEUE_NAMES = {
   SCHEDULE_RECONCILE: "schedule-reconcile",
   DOMAIN_VERIFY: "domain-verify",
   SHORTLINK_RESCAN: "shortlink-rescan",
+  BULK_PROSPECT_IMPORT: "bulk-prospect-import",
+  INSTAGRAM_SYNC: "instagram-sync",
+  INSTAGRAM_TOKEN_REFRESH: "instagram-token-refresh",
 } as const;
 
 export interface ImageProcessingJobData {
@@ -34,6 +37,20 @@ export interface SchedulePurgeJobData {
   slug: string;
   blockId: string;
   edge: "publish" | "unpublish";
+}
+
+export interface BulkProspectImportJobData {
+  batchId: string;
+  adminId: string;
+  rows: Array<{
+    rowNumber: number;
+    slug: string;
+    sourceUrl: string | null;
+    displayName: string | null;
+    bio: string | null;
+    themePresetId: string | null;
+    templateSlug: string | null;
+  }>;
 }
 
 export interface ScheduledTriggerJobData {
@@ -195,6 +212,31 @@ export function getDomainVerifyQueue(): Queue<ScheduledTriggerJobData> {
 export function getShortlinkRescanQueue(): Queue<ScheduledTriggerJobData> {
   return getOrCreateQueue<ScheduledTriggerJobData>(
     QUEUE_NAMES.SHORTLINK_RESCAN,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getBulkProspectImportQueue(): Queue<BulkProspectImportJobData> {
+  return getOrCreateQueue<BulkProspectImportJobData>(
+    QUEUE_NAMES.BULK_PROSPECT_IMPORT,
+    {
+      attempts: 1,
+      removeOnComplete: 50,
+      removeOnFail: 100,
+    }
+  );
+}
+
+export function getInstagramSyncQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.INSTAGRAM_SYNC,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getInstagramTokenRefreshQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.INSTAGRAM_TOKEN_REFRESH,
     getScheduledQueueJobOptions(2)
   );
 }

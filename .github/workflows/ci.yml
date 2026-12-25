@@ -70,6 +70,10 @@ jobs:
       LEGAL_GRIEVANCE_OFFICER_NAME: Grievance Officer
       LEGAL_GRIEVANCE_OFFICER_EMAIL: grievance@linklease.co
       LEGAL_JURISDICTION: India
+      TOKEN_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      META_GRAPH_API_BASE_URL: https://graph.instagram.com
+      META_OAUTH_AUTHORIZE_URL: https://www.instagram.com/oauth/authorize
+      META_TOKEN_EXCHANGE_URL: https://api.instagram.com/oauth/access_token
 
     steps:
       - uses: actions/checkout@v4

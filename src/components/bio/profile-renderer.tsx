@@ -631,20 +631,27 @@ function renderNode(
     const data = block.data as InstagramBlockData;
     if (!data.items || data.items.length === 0) return null;
     return (
-      <div key={block.id} className={`ll-link-grid ll-link-grid-${data.columns}`}>
-        {data.items.map((item) => (
-          <a
-            key={item.id}
-            href={item.extractedUrl || item.permalink}
-            target="_blank"
-            rel="noopener noreferrer nofollow"
-            className={`ll-link-card ll-link-grid-card ${buttonVariantClass} ${defaultRadiusClass}`}
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={item.mediaUrl} alt="" className="ll-link-grid-media" />
-          </a>
-        ))}
-      </div>
+      <section key={block.id}>
+        {block.title ? <h2 className="ll-text-heading">{block.title}</h2> : null}
+        <div className={`ll-link-grid ll-link-grid-${data.columns}`}>
+          {data.items.map((item) => (
+            <a
+              key={item.id}
+              href={item.extractedUrl || item.permalink}
+              target="_blank"
+              rel="noopener noreferrer nofollow"
+              className={`ll-link-card ll-link-grid-card ${buttonVariantClass} ${defaultRadiusClass}`}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={item.mediaUrl}
+                alt={item.caption?.slice(0, 60) || "Instagram post"}
+                className="ll-link-grid-media"
+              />
+            </a>
+          ))}
+        </div>
+      </section>
     );
   }
 

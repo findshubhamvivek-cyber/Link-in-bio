@@ -7,6 +7,7 @@ import { blockRouter } from "./routers/block";
 import { couponRouter } from "./routers/coupon";
 import { domainRouter } from "./routers/domain";
 import { formRouter } from "./routers/form";
+import { instagramRouter } from "./routers/instagram";
 import { profileRouter } from "./routers/profile";
 import { qrRouter } from "./routers/qr";
 import { reportRouter } from "./routers/report";
@@ -24,6 +25,7 @@ export const appRouter = createTRPCRouter({
   domain: domainRouter,
   shortlink: shortlinkRouter,
   qr: qrRouter,
+  instagram: instagramRouter,
   coupon: couponRouter,
   upload: uploadRouter,
   report: reportRouter,

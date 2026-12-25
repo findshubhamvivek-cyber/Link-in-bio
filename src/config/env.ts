@@ -245,6 +245,39 @@ const serverEnvSchema = z.object({
   SHORTLINK_CODE_MIN_LENGTH: z.coerce.number().int().min(2).max(16).default(3),
   SHORTLINK_CODE_MAX_LENGTH: z.coerce.number().int().min(8).max(64).default(32),
   QR_MIN_CONTRAST_RATIO: z.coerce.number().min(1.5).max(10).default(3.0),
+
+  // Release v1.1 Phase 4: Bulk CSV Prospects, Claim Reversal & Instagram Business Auto-Sync
+  TOKEN_ENCRYPTION_KEY: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z
+      .string()
+      .refine((v) => /^[0-9a-fA-F]{64}$/.test(v) || Buffer.from(v, "base64").length === 32, {
+        message: "TOKEN_ENCRYPTION_KEY must be a 64-char hex string or 32-byte base64 key",
+      })
+      .optional()
+  ),
+  META_APP_ID: optionalNonEmpty,
+  META_APP_SECRET: optionalNonEmpty,
+  META_GRAPH_API_BASE_URL: z.string().url(),
+  META_OAUTH_AUTHORIZE_URL: z.string().url(),
+  META_TOKEN_EXCHANGE_URL: z.string().url(),
+  INSTAGRAM_SYNC_INTERVAL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(300)
+    .max(604800)
+    .default(21600),
+  INSTAGRAM_TOKEN_REFRESH_INTERVAL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(300)
+    .max(604800)
+    .default(86400),
+  INSTAGRAM_TOKEN_REFRESH_THRESHOLD_DAYS: z.coerce.number().int().min(1).max(45).default(14),
+  INSTAGRAM_MAX_IMPORT_POSTS: z.coerce.number().int().min(1).max(24).default(12),
+  INSTAGRAM_OAUTH_STATE_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(600),
+  BULK_PROSPECT_MAX_ROWS: z.coerce.number().int().min(1).max(500).default(100),
+  BULK_PROSPECT_EXPORT_TTL_SECONDS: z.coerce.number().int().min(60).max(7200).default(900),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

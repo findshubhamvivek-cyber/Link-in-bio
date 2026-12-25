@@ -7,6 +7,7 @@ import {
   featureFlags,
   profiles,
   prospectClaims,
+  prospectImportBatches,
   reservedSlugs,
   workspaces,
 } from "@/db/schema";
@@ -15,6 +16,12 @@ import {
   markProfileDirty,
   purgeByHostsOrPrefixes,
 } from "@/lib/cache/purge-batcher";
+import {
+  createBulkProspectImportBatch,
+  getBulkImportExportCsv,
+  listBulkImportBatches,
+} from "@/lib/growth/bulk-prospects";
+import { ClaimReversalError, reverseProspectClaim } from "@/lib/growth/claim-reversal";
 import { ClaimServiceError, createProspectPage } from "@/lib/growth/claim-service";
 import {
   formatCouponsCsv,
@@ -28,6 +35,7 @@ import { writeAdminAuditLog } from "@/lib/trust/audit";
 import { invalidateFeatureFlagCache } from "@/lib/trust/feature-flags";
 import { checkRateLimit } from "@/lib/trust/rate-limit";
 import { validateSlugSyntax } from "@/lib/trust/slug";
+import { getBulkProspectImportQueue } from "@/worker/queues";
 import { adminProcedure, createTRPCRouter } from "../init";
 
 const prospectBlockInputSchema = z.object({
@@ -333,6 +341,7 @@ export const adminRouter = createTRPCRouter({
         lite: 0,
         optedOut: 0,
         expiredRecycled: 0,
+        reversed: 0,
         claimRatePercent: 0,
       };
 
@@ -348,6 +357,7 @@ export const adminRouter = createTRPCRouter({
         }
         if (row.claim.status === "OPTED_OUT") funnel.optedOut += 1;
         if (row.claim.status === "EXPIRED_RECYCLED") funnel.expiredRecycled += 1;
+        if (row.claim.status === "REVERSED") funnel.reversed += 1;
       }
       funnel.claimRatePercent =
         funnel.total > 0 ? Math.round((funnel.claimed / funnel.total) * 1000) / 10 : 0;
@@ -388,6 +398,179 @@ export const adminRouter = createTRPCRouter({
     });
     return result;
   }),
+
+  // Release v1.1 Phase 4: Bulk CSV Prospect Seeder & Admin Claim Reversal
+  startBulkProspectImport: adminProcedure
+    .input(
+      z.object({
+        csvText: z.string().min(5).max(500_000),
+        batchTag: z.string().trim().min(1).max(64).default("bulk"),
+        grantPlan: z.enum(["STARTER", "PRO"]).default("PRO"),
+        grantDays: z.number().int().min(7).max(365).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      let created;
+      try {
+        created = await createBulkProspectImportBatch({
+          adminId: ctx.user.id,
+          csvText: input.csvText,
+          batchTag: input.batchTag,
+          grantPlan: input.grantPlan,
+          grantDays: input.grantDays,
+          db: ctx.db,
+        });
+      } catch (error) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: error instanceof Error ? error.message : "Invalid CSV upload.",
+        });
+      }
+
+      const queue = getBulkProspectImportQueue();
+      await queue.add(
+        "process-bulk-prospect-import",
+        {
+          batchId: created.batch.id,
+          adminId: ctx.user.id,
+          rows: created.rows,
+        },
+        { jobId: `bulk-prospect-${created.batch.id}` }
+      );
+
+      await writeAdminAuditLog({
+        adminId: ctx.user.id,
+        action: "prospect.bulk_import_started",
+        targetType: "prospect_import_batch",
+        targetId: created.batch.id,
+        metadata: {
+          batchTag: created.batch.batchTag,
+          totalRows: created.batch.totalRows,
+          grantPlan: created.batch.grantPlan,
+          grantDays: created.batch.grantDays,
+        },
+        clientIp: ctx.clientIp,
+        db: ctx.db,
+      });
+
+      return created.batch;
+    }),
+
+  listBulkImportBatches: adminProcedure
+    .input(z.object({ limit: z.number().int().min(1).max(100).default(20) }).optional())
+    .query(async ({ ctx, input }) => {
+      const batches = await listBulkImportBatches({
+        db: ctx.db,
+        limit: input?.limit ?? 20,
+      });
+      return {
+        batches,
+        maxRows: getEnv().BULK_PROSPECT_MAX_ROWS,
+        exportTtlSeconds: getEnv().BULK_PROSPECT_EXPORT_TTL_SECONDS,
+      };
+    }),
+
+  getBulkImportBatch: adminProcedure
+    .input(z.object({ batchId: z.string().uuid() }))
+    .query(async ({ ctx, input }) => {
+      const [batch] = await ctx.db
+        .select()
+        .from(prospectImportBatches)
+        .where(eq(prospectImportBatches.id, input.batchId))
+        .limit(1);
+
+      if (!batch) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Bulk import batch not found." });
+      }
+
+      const exportState = await getBulkImportExportCsv(batch.id, {
+        batchTag: batch.batchTag,
+      });
+
+      return {
+        batch,
+        csvAvailable: exportState.available,
+        csvExpiresInSeconds: exportState.expiresInSeconds ?? null,
+      };
+    }),
+
+  downloadBulkImportCsv: adminProcedure
+    .input(z.object({ batchId: z.string().uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const [batch] = await ctx.db
+        .select()
+        .from(prospectImportBatches)
+        .where(eq(prospectImportBatches.id, input.batchId))
+        .limit(1);
+
+      if (!batch) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Bulk import batch not found." });
+      }
+
+      const exported = await getBulkImportExportCsv(batch.id, {
+        batchTag: batch.batchTag,
+      });
+
+      if (!exported.available || !exported.csv) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message:
+            "The temporary DM-ready CSV download has expired (raw claim links are never persisted in Postgres).",
+        });
+      }
+
+      await writeAdminAuditLog({
+        adminId: ctx.user.id,
+        action: "prospect.bulk_import_export_csv",
+        targetType: "prospect_import_batch",
+        targetId: batch.id,
+        metadata: { batchTag: batch.batchTag, createdCount: batch.createdCount },
+        clientIp: ctx.clientIp,
+        db: ctx.db,
+      });
+
+      return {
+        filename: exported.filename,
+        csv: exported.csv,
+        expiresInSeconds: exported.expiresInSeconds ?? null,
+      };
+    }),
+
+  reverseClaim: adminProcedure
+    .input(
+      z.object({
+        claimId: z.string().uuid(),
+        reason: z.string().trim().min(5).max(300),
+        overridePaidCheck: z.boolean().default(false),
+        issueReplacementLink: z.boolean().default(false),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await reverseProspectClaim({
+          claimId: input.claimId,
+          adminId: ctx.user.id,
+          reason: input.reason,
+          overridePaidCheck: input.overridePaidCheck,
+          issueReplacementLink: input.issueReplacementLink,
+          clientIp: ctx.clientIp,
+          db: ctx.db,
+        });
+      } catch (error) {
+        if (error instanceof ClaimReversalError) {
+          throw new TRPCError({
+            code:
+              error.code === "NOT_FOUND"
+                ? "NOT_FOUND"
+                : error.code === "PAID_WORKSPACE_BLOCKED"
+                  ? "PRECONDITION_FAILED"
+                  : "BAD_REQUEST",
+            message: error.message,
+          });
+        }
+        throw error;
+      }
+    }),
 
   // Phase 3: Coupon Batch Studio
   generateCouponBatch: adminProcedure

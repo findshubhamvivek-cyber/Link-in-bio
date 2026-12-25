@@ -157,10 +157,10 @@
       "type": "INSTAGRAM",
       "label": "Instagram Grid",
       "category": "showcase",
-      "description": "Auto-synced Instagram Business media grid (Phase 4)",
+      "description": "Auto-synced Instagram Business media grid with mirrored thumbnails",
       "defaultLayout": "grid_3",
       "liteSupported": false,
-      "available": false
+      "available": true
     }
   ],
   "linkLayouts": [

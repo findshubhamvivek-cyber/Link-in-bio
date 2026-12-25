@@ -6,6 +6,7 @@ import {
   blocks,
   customDomains,
   formSubmissions,
+  instagramConnections,
   profiles,
   profileTabs,
   promoGrants,
@@ -129,6 +130,15 @@ export interface ExportedAccountBundle {
     scanCount: number;
     createdAt: string;
   }>;
+  instagramConnections: Array<{
+    id: string;
+    profileId: string;
+    igUserId: string;
+    igUsername: string;
+    autoSyncEnabled: boolean;
+    lastSyncedAt: string | null;
+    createdAt: string;
+  }>;
   uploads: Array<{
     id: string;
     publicUrl: string;
@@ -242,6 +252,22 @@ export async function exportUserAccountData(
         .from(qrCodes)
         .where(eq(qrCodes.workspaceId, workspaceRow.id))
         .orderBy(asc(qrCodes.createdAt))
+    : [];
+
+  const instagramRows = workspaceRow
+    ? await db
+        .select({
+          id: instagramConnections.id,
+          profileId: instagramConnections.profileId,
+          igUserId: instagramConnections.igUserId,
+          igUsername: instagramConnections.igUsername,
+          autoSyncEnabled: instagramConnections.autoSyncEnabled,
+          lastSyncedAt: instagramConnections.lastSyncedAt,
+          createdAt: instagramConnections.createdAt,
+        })
+        .from(instagramConnections)
+        .where(eq(instagramConnections.workspaceId, workspaceRow.id))
+        .orderBy(asc(instagramConnections.createdAt))
     : [];
 
   const uploadRows = workspaceRow
@@ -375,6 +401,15 @@ export async function exportUserAccountData(
       destinationUrl: qr.destinationUrl,
       scanCount: qr.scanCount,
       createdAt: qr.createdAt.toISOString(),
+    })),
+    instagramConnections: instagramRows.map((ig) => ({
+      id: ig.id,
+      profileId: ig.profileId,
+      igUserId: ig.igUserId,
+      igUsername: ig.igUsername,
+      autoSyncEnabled: ig.autoSyncEnabled,
+      lastSyncedAt: ig.lastSyncedAt ? ig.lastSyncedAt.toISOString() : null,
+      createdAt: ig.createdAt.toISOString(),
     })),
     uploads: uploadRows.map((u) => ({
       id: u.id,

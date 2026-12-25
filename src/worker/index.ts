@@ -15,7 +15,12 @@ import { purgeExpiredTrashedBlocks } from "@/lib/blocks/trash-cleanup";
 import { flushDirtyCacheTags } from "@/lib/cache/purge-batcher";
 import { purgeExpiredDeletedAccounts } from "@/lib/compliance/hard-delete";
 import { pollPendingCustomDomains } from "@/lib/domains/cloudflare-saas";
+import { processBulkProspectImportBatch } from "@/lib/growth/bulk-prospects";
 import { recycleExpiredProspects } from "@/lib/growth/prospect-cleanup";
+import {
+  refreshExpiringInstagramTokens,
+  syncAllEnabledInstagramConnections,
+} from "@/lib/integrations/instagram";
 import { logger } from "@/lib/logger";
 import { closeRedis } from "@/lib/redis";
 import {
@@ -37,12 +42,15 @@ import {
   getCachePurgeQueue,
   getDomainVerifyQueue,
   getEntitlementLifecycleQueue,
+  getInstagramSyncQueue,
+  getInstagramTokenRefreshQueue,
   getProspectCleanupQueue,
   getReminderSweeperQueue,
   getSafeBrowsingCheckQueue,
   getScheduleReconcileQueue,
   getShortlinkRescanQueue,
   QUEUE_NAMES,
+  type BulkProspectImportJobData,
   type ImageProcessingJobData,
   type LinkScanJobData,
   type ScheduledTriggerJobData,
@@ -186,6 +194,34 @@ async function startWorker() {
     { connection, concurrency: 1 }
   );
 
+  const bulkProspectImportWorker = new Worker<BulkProspectImportJobData>(
+    QUEUE_NAMES.BULK_PROSPECT_IMPORT,
+    async (job) => {
+      logger.info(
+        { jobId: job.id, batchId: job.data.batchId, rows: job.data.rows.length },
+        "Processing bulk CSV prospect import batch"
+      );
+      await processBulkProspectImportBatch(job.data);
+    },
+    { connection, concurrency: 1 }
+  );
+
+  const instagramSyncWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.INSTAGRAM_SYNC,
+    async () => {
+      await syncAllEnabledInstagramConnections();
+    },
+    { connection, concurrency: 1 }
+  );
+
+  const instagramTokenRefreshWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.INSTAGRAM_TOKEN_REFRESH,
+    async () => {
+      await refreshExpiringInstagramTokens();
+    },
+    { connection, concurrency: 1 }
+  );
+
   await Promise.all([
     getCachePurgeQueue().upsertJobScheduler(
       "cloudflare-purge-batcher",
@@ -252,6 +288,16 @@ async function startWorker() {
       { every: env.SHORTLINK_RESCAN_INTERVAL_SECONDS * 1000 },
       { name: "rescan-active-shortlinks", data: { trigger: "scheduled" } }
     ),
+    getInstagramSyncQueue().upsertJobScheduler(
+      "instagram-business-sync-6h",
+      { every: env.INSTAGRAM_SYNC_INTERVAL_SECONDS * 1000 },
+      { name: "sync-instagram-connections", data: { trigger: "scheduled" } }
+    ),
+    getInstagramTokenRefreshQueue().upsertJobScheduler(
+      "instagram-token-refresh-daily",
+      { every: env.INSTAGRAM_TOKEN_REFRESH_INTERVAL_SECONDS * 1000 },
+      { name: "refresh-expiring-instagram-tokens", data: { trigger: "scheduled" } }
+    ),
   ]);
 
   const allWorkers = [
@@ -271,6 +317,9 @@ async function startWorker() {
     scheduleReconcileWorker,
     domainVerifyWorker,
     shortlinkRescanWorker,
+    bulkProspectImportWorker,
+    instagramSyncWorker,
+    instagramTokenRefreshWorker,
   ];
 
   for (const worker of allWorkers) {
@@ -290,6 +339,8 @@ async function startWorker() {
       scheduleReconcileIntervalSeconds: env.SCHEDULE_RECONCILE_INTERVAL_SECONDS,
       domainVerifyPollIntervalSeconds: env.DOMAIN_VERIFY_POLL_INTERVAL_SECONDS,
       shortlinkRescanIntervalSeconds: env.SHORTLINK_RESCAN_INTERVAL_SECONDS,
+      instagramSyncIntervalSeconds: env.INSTAGRAM_SYNC_INTERVAL_SECONDS,
+      instagramTokenRefreshIntervalSeconds: env.INSTAGRAM_TOKEN_REFRESH_INTERVAL_SECONDS,
     },
     "BullMQ worker started"
   );

@@ -18,6 +18,7 @@ export const V1_NEW_BLOCK_TYPES = new Set<BlockType>([
   "CALENDAR",
   "QUOTE",
   "MARQUEE",
+  "INSTAGRAM",
 ]);
 
 interface V1BlockComposerProps {
@@ -117,6 +118,9 @@ export function V1BlockComposer({
   // MARQUEE state
   const [marqueeLines, setMarqueeLines] = useState("New release out now\nBookings open\nWorldwide shipping");
   const [marqueeSpeed, setMarqueeSpeed] = useState<"slow" | "normal" | "fast">("normal");
+
+  // INSTAGRAM state
+  const [igColumns, setIgColumns] = useState<2 | 3>(3);
 
   async function handlePrivateFilePick(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -329,6 +333,14 @@ export function V1BlockComposer({
           layout: "strip",
           title: title.trim() || "Highlights",
           data: { v: 1, items, speed: marqueeSpeed },
+        });
+      } else if (blockType === "INSTAGRAM") {
+        await onSubmit({
+          tabId,
+          type: "INSTAGRAM",
+          layout: igColumns === 2 ? "grid_2" : "grid_3",
+          title: title.trim() || "Instagram",
+          data: { v: 1, columns: igColumns, items: [] },
         });
       }
 
@@ -900,6 +912,31 @@ export function V1BlockComposer({
                 }`}
               >
                 {spd}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {blockType === "INSTAGRAM" ? (
+        <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-xs text-[var(--color-ink-secondary)]">
+          <p>
+            Connect your Instagram Business account in <strong>Settings</strong> to populate this
+            grid automatically with mirrored thumbnails.
+          </p>
+          <div className="flex items-center gap-2 pt-1">
+            {([3, 2] as const).map((cols) => (
+              <button
+                key={cols}
+                type="button"
+                onClick={() => setIgColumns(cols)}
+                className={`rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer ${
+                  igColumns === cols
+                    ? "border-[var(--color-ink)] bg-[var(--color-ink)] text-white"
+                    : "border-[var(--color-border-strong)] bg-[var(--color-canvas)] text-[var(--color-ink)]"
+                }`}
+              >
+                {cols}-column grid
               </button>
             ))}
           </div>

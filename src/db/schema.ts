@@ -83,6 +83,13 @@ export const prospectStatusEnum = pgEnum("prospect_status", [
   "CLAIMED",
   "OPTED_OUT",
   "EXPIRED_RECYCLED",
+  "REVERSED",
+]);
+export const bulkImportStatusEnum = pgEnum("bulk_import_status", [
+  "QUEUED",
+  "PROCESSING",
+  "COMPLETED",
+  "FAILED",
 ]);
 export const couponStatusEnum = pgEnum("coupon_status", [
   "AVAILABLE",
@@ -120,6 +127,16 @@ export const qrTargetTypeEnum = pgEnum("qr_target_type", [
   "SHORTLINK",
   "CUSTOM_URL",
 ]);
+
+export interface BulkProspectRowReport {
+  rowNumber: number;
+  slug: string;
+  sourceUrl: string | null;
+  status: "CREATED" | "SKIPPED" | "FAILED";
+  reason?: string;
+  claimId?: string;
+  profileId?: string;
+}
 
 export interface TemplateBlockSnapshot {
   type: BlockType;
@@ -803,5 +820,59 @@ export const qrCodes = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index("qr_codes_workspace_idx").on(table.workspaceId)]
+);
+
+// Release v1.1 Phase 4: Bulk CSV Prospect Seeder & Instagram Business Auto-Sync
+export const prospectImportBatches = pgTable(
+  "prospect_import_batches",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    createdByAdminId: text("created_by_admin_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    batchTag: text("batch_tag").notNull(),
+    grantPlan: planTierEnum("grant_plan").notNull().default("PRO"),
+    grantDays: integer("grant_days").notNull().default(180),
+    totalRows: integer("total_rows").notNull().default(0),
+    createdCount: integer("created_count").notNull().default(0),
+    skippedCount: integer("skipped_count").notNull().default(0),
+    failedCount: integer("failed_count").notNull().default(0),
+    status: bulkImportStatusEnum("status").notNull().default("QUEUED"),
+    rowsReport: jsonb("rows_report").$type<BulkProspectRowReport[]>().notNull().default([]),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("prospect_import_batches_status_idx").on(table.status),
+    index("prospect_import_batches_created_at_idx").on(table.createdAt),
+  ]
+);
+
+export const instagramConnections = pgTable(
+  "instagram_connections",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    profileId: uuid("profile_id")
+      .notNull()
+      .unique()
+      .references(() => profiles.id, { onDelete: "cascade" }),
+    igUserId: text("ig_user_id").notNull(),
+    igUsername: text("ig_username").notNull(),
+    accessTokenEnc: text("access_token_enc").notNull(),
+    tokenExpiresAt: timestamp("token_expires_at", { withTimezone: true }).notNull(),
+    autoSyncEnabled: boolean("auto_sync_enabled").notNull().default(true),
+    syncBlockId: uuid("sync_block_id").references(() => blocks.id, { onDelete: "set null" }),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("instagram_connections_workspace_idx").on(table.workspaceId),
+    index("instagram_connections_token_expires_idx").on(table.tokenExpiresAt),
+  ]
 );
 

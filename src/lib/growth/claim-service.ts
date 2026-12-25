@@ -297,6 +297,7 @@ export async function inspectClaimToken(
 
   if (
     row.claim.status === "EXPIRED_RECYCLED" ||
+    row.claim.status === "REVERSED" ||
     row.claim.expiresAt <= now ||
     !row.profile
   ) {

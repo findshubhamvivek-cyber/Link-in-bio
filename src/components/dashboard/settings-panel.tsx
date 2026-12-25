@@ -9,6 +9,7 @@ import type {
   TrackingPixelsConfig,
   VcardConfig,
 } from "@/lib/schemas/bio";
+import { InstagramSyncCard } from "./instagram-sync-card";
 import type { StudioProfile, StudioUploadConfig } from "./types";
 
 interface SettingsPanelProps {
@@ -549,6 +550,9 @@ export function SettingsPanel({
           ) : null}
         </div>
       </form>
+
+      {/* Instagram Business Auto-Sync Card */}
+      <InstagramSyncCard profileId={profile.id} isLiteMode={isLiteMode} />
 
       {/* Duplicate Profile Card */}
       {canDuplicate && !isLiteMode ? (
