@@ -407,17 +407,63 @@ function renderNode(
         {block.title ? <h2 className="ll-text-heading">{block.title}</h2> : null}
         {data.description ? <p className="ll-text-body">{data.description}</p> : null}
         <div className="ll-form">
-          {data.fields.map((field) => (
-            <div key={field.id} className="ll-form-field">
-              <span>{field.label}</span>
-              <input
-                type={field.type === "email" ? "email" : "text"}
-                placeholder={field.placeholder ?? field.label}
-                disabled
-                className="ll-form-input"
-              />
-            </div>
-          ))}
+          {data.fields.map((field) => {
+            if (field.type === "textarea") {
+              return (
+                <div key={field.id} className="ll-form-field">
+                  <span>{field.label}</span>
+                  <textarea
+                    rows={3}
+                    placeholder={field.placeholder ?? field.label}
+                    disabled
+                    className="ll-form-input"
+                  />
+                </div>
+              );
+            }
+            if (field.type === "select") {
+              return (
+                <div key={field.id} className="ll-form-field">
+                  <span>{field.label}</span>
+                  <select disabled className="ll-form-input" defaultValue="">
+                    <option value="">Select...</option>
+                    {(field.options ?? []).map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            }
+            if (field.type === "checkbox") {
+              return (
+                <label
+                  key={field.id}
+                  style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}
+                >
+                  <input type="checkbox" disabled />
+                  <span>{field.label}</span>
+                </label>
+              );
+            }
+            return (
+              <div key={field.id} className="ll-form-field">
+                <span>{field.label}</span>
+                <input
+                  type={field.type === "email" ? "email" : "text"}
+                  placeholder={field.placeholder ?? field.label}
+                  disabled
+                  className="ll-form-input"
+                />
+              </div>
+            );
+          })}
+          {data.consentText ? (
+            <p className="ll-link-subtitle" style={{ margin: 0 }}>
+              {data.consentText}
+            </p>
+          ) : null}
           <button type="button" disabled className="ll-form-btn">
             {data.submitLabel}
           </button>
@@ -449,6 +495,18 @@ function renderNode(
         <p className="ll-link-subtitle" style={{ marginTop: 8 }}>
           Target: {formattedTarget} UTC
         </p>
+        {data.ctaLabel && data.ctaUrl ? (
+          <div style={{ marginTop: 12 }}>
+            <a
+              href={data.ctaUrl}
+              target="_blank"
+              rel="noopener noreferrer nofollow"
+              className="ll-share-pill ll-share-pill-accent"
+            >
+              {data.ctaLabel}
+            </a>
+          </div>
+        ) : null}
       </section>
     );
   }
@@ -482,6 +540,12 @@ function renderNode(
 
   if (block.type === "ANNOUNCE") {
     const data = block.data as AnnounceBlockData;
+    const ctaLink =
+      data.ctaLabel && data.ctaUrl ? (
+        <a href={data.ctaUrl} target="_blank" rel="noopener noreferrer nofollow">
+          {data.ctaLabel} &rarr;
+        </a>
+      ) : null;
     if (data.style === "banner") {
       return (
         <aside key={block.id} className="ll-announce-banner">
@@ -489,6 +553,7 @@ function renderNode(
             {data.badge ? `[${data.badge}] ` : ""}
             {data.body}
           </span>
+          {ctaLink}
         </aside>
       );
     }
@@ -497,6 +562,7 @@ function renderNode(
         {data.badge ? <span className="ll-link-badge">{data.badge}</span> : null}
         {block.title ? <h2 className="ll-text-heading">{block.title}</h2> : null}
         <p className="ll-text-body">{data.body}</p>
+        {ctaLink ? <div style={{ marginTop: 10, fontSize: 13, fontWeight: 600 }}>{ctaLink}</div> : null}
       </aside>
     );
   }
@@ -589,11 +655,21 @@ function renderNode(
         <div className="ll-item-list">
           {data.items.map((item, idx) => (
             <div key={`${block.id}-c-${idx}`} className="ll-item-row">
-              <div>
+              <div style={{ flex: 1 }}>
                 <span className="ll-timeline-date">{item.dateLabel}</span>
                 <div className="ll-link-title">{item.title}</div>
                 {item.location ? <div className="ll-link-subtitle">{item.location}</div> : null}
               </div>
+              {item.url ? (
+                <a
+                  href={item.url}
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  className="ll-share-pill"
+                >
+                  Details
+                </a>
+              ) : null}
             </div>
           ))}
         </div>
@@ -616,12 +692,27 @@ function renderNode(
 
   if (block.type === "MARQUEE") {
     const data = block.data as MarqueeBlockData;
+    const speedClass =
+      data.speed === "slow"
+        ? " ll-marquee-slow"
+        : data.speed === "fast"
+          ? " ll-marquee-fast"
+          : "";
+    const renderChunk = (prefix: string) =>
+      data.items.flatMap((item, idx) => [
+        <span key={`${prefix}-${idx}`}>{item}</span>,
+        idx < data.items.length - 1 ? (
+          <span key={`${prefix}-sep-${idx}`} aria-hidden="true">
+            &middot;
+          </span>
+        ) : null,
+      ]);
     return (
-      <div key={block.id} className="ll-marquee">
+      <div key={block.id} className={`ll-marquee${speedClass}`}>
         <div className="ll-marquee-track">
-          {data.items.map((item, idx) => (
-            <span key={`${block.id}-m-${idx}`}>{item}</span>
-          ))}
+          {renderChunk(`${block.id}-a`)}
+          <span aria-hidden="true">&middot;</span>
+          {renderChunk(`${block.id}-b`)}
         </div>
       </div>
     );
@@ -661,6 +752,7 @@ function renderNode(
 export function ProfileRenderer(props: ProfileRendererProps) {
   const { profile, appName, mode, publicBaseUrl, isPreview = false } = props;
   const [selectedTabSlug, setSelectedTabSlug] = useState<string | null>(null);
+  const [dismissedPopupId, setDismissedPopupId] = useState<string | null>(null);
   const vm = buildProfileViewModel({
     ...props,
     activeTabSlug: selectedTabSlug ?? props.activeTabSlug,
@@ -669,6 +761,8 @@ export function ProfileRenderer(props: ProfileRendererProps) {
 
   const Container = isPreview ? "div" : "main";
   const isAnimatedBg = !vm.isLite && profile.theme.backgroundMode === "animated";
+  const popupBlock =
+    vm.popupBlock && dismissedPopupId !== vm.popupBlock.id ? vm.popupBlock : null;
 
   const avatarEl = profile.avatarUrl ? (
     // eslint-disable-next-line @next/next/no-img-element
@@ -704,6 +798,21 @@ export function ProfileRenderer(props: ProfileRendererProps) {
       </div>
     ) : null;
 
+  const titleHeadingEl = vm.activeWordmarkSvg ? (
+    <h1 className="ll-bio-name" style={{ width: "100%", maxWidth: 260 }}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+          vm.activeWordmarkSvg.replaceAll("currentColor", profile.theme.textColor)
+        )}`}
+        alt={profile.displayName}
+        style={{ width: "100%", height: "auto", maxHeight: 56, display: "block", margin: "0 auto" }}
+      />
+    </h1>
+  ) : (
+    <h1 className="ll-bio-name">{profile.displayName}</h1>
+  );
+
   return (
     <div
       className={`ll-bio-shell ${vm.isLite ? "ll-mode-lite" : "ll-mode-full"}${isAnimatedBg ? " ll-bg-animated" : ""}`}
@@ -714,7 +823,7 @@ export function ProfileRenderer(props: ProfileRendererProps) {
           <header className="ll-bio-header ll-header-business">
             {avatarEl}
             <div className="ll-header-business-body">
-              <h1 className="ll-bio-name">{profile.displayName}</h1>
+              {titleHeadingEl}
               <p className="ll-bio-handle">@{profile.slug}</p>
               {profile.bio ? <p className="ll-bio-tagline">{profile.bio}</p> : null}
               {actionsEl}
@@ -731,7 +840,7 @@ export function ProfileRenderer(props: ProfileRendererProps) {
               />
             ) : null}
             <span className="ll-headshot-scrim" aria-hidden="true" />
-            <h1 className="ll-bio-name">{profile.displayName}</h1>
+            {titleHeadingEl}
             <p className="ll-bio-handle">@{profile.slug}</p>
             {profile.bio ? <p className="ll-bio-tagline">{profile.bio}</p> : null}
             {actionsEl}
@@ -746,7 +855,7 @@ export function ProfileRenderer(props: ProfileRendererProps) {
               <div className="ll-banner-cover" aria-hidden="true" />
             ) : null}
             {avatarEl}
-            <h1 className="ll-bio-name">{profile.displayName}</h1>
+            {titleHeadingEl}
             <p className="ll-bio-handle">@{profile.slug}</p>
             {profile.bio ? <p className="ll-bio-tagline">{profile.bio}</p> : null}
             {actionsEl}
@@ -795,6 +904,63 @@ export function ProfileRenderer(props: ProfileRendererProps) {
         {vm.socialsPosition === "bottom" && vm.pinnedSocialsBlock
           ? renderSocials(vm.pinnedSocialsBlock)
           : null}
+
+        {popupBlock ? (
+          (() => {
+            const pData = popupBlock.data as AnnounceBlockData;
+            return (
+              <aside
+                className="ll-card-block ll-link-callout"
+                style={{
+                  position: isPreview ? "sticky" : "fixed",
+                  bottom: 12,
+                  zIndex: 10,
+                }}
+                role="dialog"
+                aria-label={popupBlock.title || "Announcement"}
+              >
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
+                  {pData.badge ? <span className="ll-link-badge">{pData.badge}</span> : null}
+                  {isPreview ? <span className="ll-sched-pill">Popup preview</span> : null}
+                </div>
+                {popupBlock.title ? <h2 className="ll-text-heading">{popupBlock.title}</h2> : null}
+                <p className="ll-text-body">{pData.body}</p>
+                <div
+                  className="ll-header-actions"
+                  style={{ justifyContent: "flex-start", marginTop: 12 }}
+                >
+                  {pData.ctaLabel && pData.ctaUrl ? (
+                    <a
+                      href={pData.ctaUrl}
+                      target="_blank"
+                      rel="noopener noreferrer nofollow"
+                      className="ll-share-pill ll-share-pill-accent"
+                    >
+                      {pData.ctaLabel}
+                    </a>
+                  ) : null}
+                  {pData.dismissible ? (
+                    <button
+                      type="button"
+                      className="ll-share-pill"
+                      onClick={() => setDismissedPopupId(popupBlock.id)}
+                    >
+                      Dismiss
+                    </button>
+                  ) : null}
+                </div>
+              </aside>
+            );
+          })()
+        ) : null}
+
+        {vm.hasAiChat ? (
+          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 4 }}>
+            <span className="ll-share-pill ll-share-pill-accent">
+              Ask AI &middot; Chat enabled
+            </span>
+          </div>
+        ) : null}
 
         <footer className="ll-bio-footer">
           {vm.isLite ? (

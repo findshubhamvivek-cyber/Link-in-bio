@@ -3,9 +3,9 @@ import { renderProspectPreviewResponse } from "@/lib/renderer/serve-preview";
 export const dynamic = "force-dynamic";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ token: string }> }
 ) {
   const { token } = await context.params;
-  return renderProspectPreviewResponse(token);
+  return renderProspectPreviewResponse(token, { request });
 }

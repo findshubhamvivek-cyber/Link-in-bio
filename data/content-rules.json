@@ -1,0 +1,51 @@
+{
+  "blockedPhrases": [
+    "double your bitcoin",
+    "double your btc",
+    "double your eth",
+    "double your crypto",
+    "crypto giveaway double",
+    "send eth receive double",
+    "send btc receive double",
+    "guaranteed 10x crypto",
+    "verify your wallet seed",
+    "enter seed phrase",
+    "recover your metamask",
+    "urgent account suspension verify",
+    "confirm your bank login"
+  ],
+  "shortenerDomains": [
+    "bit.ly",
+    "tinyurl.com",
+    "t.co",
+    "goo.gl",
+    "ow.ly",
+    "is.gd",
+    "buff.ly",
+    "adf.ly",
+    "rb.gy",
+    "cutt.ly",
+    "shorturl.at",
+    "tiny.cc",
+    "rebrand.ly",
+    "t.ly",
+    "v.gd"
+  ],
+  "suspiciousPathKeywords": [
+    "seed-phrase",
+    "wallet-connect-verify",
+    "login-verify-account",
+    "free-crypto-doubler",
+    "airdrop-claim-seed"
+  ],
+  "shortenerChainQueryParams": [
+    "url",
+    "u",
+    "redirect",
+    "next",
+    "target",
+    "dest",
+    "destination",
+    "r"
+  ]
+}

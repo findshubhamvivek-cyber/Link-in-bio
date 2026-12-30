@@ -17,11 +17,12 @@
     },
     "features": [
       "1 custom profile handle with 90-day redirects",
-      "All 6 block types & 6 link card layouts",
-      "6 curated themes, gradients & custom palette tokens",
-      "Edge-cached plain-HTML delivery (< 10 KB JS)",
-      "Timezone-aware click & view analytics",
-      "Automatic outbound link safety scanning"
+      "All 18 block types, 16 layouts, multi-tab nav & vCard",
+      "10 curated themes, animated shaders & 6 tactile button styles",
+      "Lead forms + CSV export, ESP sync (Mailchimp, Kit, Beehiiv, Webhooks) & gates",
+      "QR Code Studio, branded shortlinks & Instagram auto-sync",
+      "AI Studio (page editor, SVG wordmarks & opt-in Visitor AI Chat)",
+      "Timezone-aware analytics & automatic Web Risk link scanning"
     ]
   },
   {
@@ -41,12 +42,14 @@
       }
     },
     "features": [
-      "Up to 5 profiles in one workspace",
-      "Everything in Starter plus duplicate-profile workflows",
-      "Per-block custom color & corner overrides",
-      "Consent-gated Meta Pixel & Google Analytics support",
-      "Priority media variants & WebP optimization",
-      "Full data export (JSON & CSV)"
+      "Up to 5 profiles in one workspace with 1-click duplication",
+      "Everything in Starter plus white-label custom domains (SSL)",
+      "Branded custom shortlink domains & direct tab URLs (/<slug>/<tab>)",
+      "Custom Open Graph title, description & social share image",
+      "Consent-gated Meta Pixel & Google Analytics 4 support",
+      "5x monthly AI Studio & Visitor AI Chat token allowance",
+      "Public REST API (/api/v1) & scoped API keys",
+      "Full account data portability export (JSON & CSV)"
     ]
   }
 ]

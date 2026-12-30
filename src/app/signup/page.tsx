@@ -1,9 +1,12 @@
+import { and, eq, isNull } from "drizzle-orm";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { AuthForm } from "@/components/auth/auth-form";
 import { clientEnv } from "@/config/client-env";
 import { getEnv } from "@/config/env";
+import { getDb } from "@/db";
+import { users } from "@/db/schema";
 import { getAuth } from "@/lib/auth";
 import { isFeatureEnabled } from "@/lib/trust/feature-flags";
 
@@ -20,7 +23,14 @@ export default async function SignupPage({
   const env = getEnv();
   const session = await getAuth().api.getSession({ headers: reqHeaders });
   if (session?.user?.id) {
-    redirect("/dashboard");
+    const [activeUser] = await getDb()
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.id, session.user.id), isNull(users.deletedAt)))
+      .limit(1);
+    if (activeUser) {
+      redirect("/dashboard");
+    }
   }
 
   const resolvedSearch = await searchParams;

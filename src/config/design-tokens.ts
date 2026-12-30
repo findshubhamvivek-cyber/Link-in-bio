@@ -22,3 +22,12 @@ export const DESIGN_TOKENS = {
   fontEditorial: "Georgia, 'Times New Roman', serif",
   fontMono: "ui-monospace, SFMono-Regular, Menlo, monospace",
 } as const;
+
+export const THEME_DEFAULTS = {
+  imageScrimOpacity: 0.35,
+  imageScrimBottomDeltaPct: 12,
+  imageScrimMaxPct: 92,
+  splitHorizonPct: 38,
+  defaultGradientAngle: 160,
+  defaultAnimatedPresetId: "mesh_gradient",
+} as const;

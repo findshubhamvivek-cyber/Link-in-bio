@@ -6,6 +6,9 @@ const ALGORITHM = "aes-256-gcm";
 const IV_BYTES = 12;
 const AUTH_TAG_BYTES = 16;
 const HEX_KEY_RE = /^[0-9a-fA-F]{64}$/;
+const CANONICAL_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const EVEN_HEX_RE = /^(?:[0-9a-fA-F]{2})+$/;
+const EVEN_OR_EMPTY_HEX_RE = /^(?:[0-9a-fA-F]{2})*$/;
 
 export function parseEncryptionKey(rawKey?: string): Buffer {
   const candidate = (rawKey ?? getEnv().TOKEN_ENCRYPTION_KEY ?? "").trim();
@@ -14,9 +17,16 @@ export function parseEncryptionKey(rawKey?: string): Buffer {
       "TOKEN_ENCRYPTION_KEY is not configured. Set a 64-character hex (or 32-byte base64) key to encrypt OAuth tokens."
     );
   }
-  const key = HEX_KEY_RE.test(candidate)
-    ? Buffer.from(candidate, "hex")
-    : Buffer.from(candidate, "base64");
+  let key: Buffer;
+  if (HEX_KEY_RE.test(candidate)) {
+    key = Buffer.from(candidate, "hex");
+  } else if (CANONICAL_BASE64_RE.test(candidate)) {
+    key = Buffer.from(candidate, "base64");
+  } else {
+    throw new Error(
+      "TOKEN_ENCRYPTION_KEY must be a canonical 64-character hex string or valid base64 key."
+    );
+  }
   if (key.length !== 32) {
     throw new Error("TOKEN_ENCRYPTION_KEY must decode to exactly 32 bytes (256 bits).");
   }
@@ -53,6 +63,14 @@ export function decryptSecret(envelope: string, rawKey?: string): string {
   const parts = envelope.split(":");
   if (parts.length !== 4 || parts[0] !== ENVELOPE_VERSION) {
     throw new Error("Unsupported or malformed encrypted secret envelope.");
+  }
+
+  if (
+    !EVEN_HEX_RE.test(parts[1]) ||
+    !EVEN_HEX_RE.test(parts[2]) ||
+    !EVEN_OR_EMPTY_HEX_RE.test(parts[3])
+  ) {
+    throw new Error("Encrypted secret envelope contains non-hexadecimal segments.");
   }
 
   const iv = Buffer.from(parts[1], "hex");

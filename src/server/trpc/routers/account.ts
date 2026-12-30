@@ -3,11 +3,13 @@ import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { users, workspaces } from "@/db/schema";
 import { recordLiteReferralSignup, sanitizeTimezone } from "@/lib/analytics/pipeline";
+import { getAuth } from "@/lib/auth";
 import {
   exportUserAccountData,
+  restoreSoftDeletedUserAccount,
   softDeleteUserAccount,
 } from "@/lib/compliance/hard-delete";
-import { createTRPCRouter, protectedProcedure } from "../init";
+import { createTRPCRouter, protectedProcedure, publicProcedure } from "../init";
 
 export const accountRouter = createTRPCRouter({
   exportData: protectedProcedure.query(async ({ ctx }) => {
@@ -54,7 +56,12 @@ export const accountRouter = createTRPCRouter({
       }
 
       const normalized = input.slug.trim().toLowerCase();
-      const matchedSlug = await recordLiteReferralSignup(ctx.db, normalized);
+      const matchedSlug = await recordLiteReferralSignup(
+        ctx.db,
+        normalized,
+        new Date(),
+        ctx.workspace.id
+      );
       if (!matchedSlug) {
         return { recorded: false, referredBySlug: null };
       }
@@ -85,4 +92,28 @@ export const accountRouter = createTRPCRouter({
 
       return softDeleteUserAccount(ctx.db, ctx.user.id);
     }),
+
+  restoreAccount: publicProcedure.mutation(async ({ ctx }) => {
+    const sessionUserId =
+      ctx.user?.id ??
+      (await getAuth().api.getSession({ headers: ctx.headers }))?.user?.id ??
+      null;
+
+    if (!sessionUserId) {
+      throw new TRPCError({
+        code: "UNAUTHORIZED",
+        message: "Sign in required to restore your account.",
+      });
+    }
+
+    try {
+      return await restoreSoftDeletedUserAccount(ctx.db, sessionUserId);
+    } catch (error) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message:
+          error instanceof Error ? error.message : "Unable to restore this account.",
+      });
+    }
+  }),
 });

@@ -1,4 +1,5 @@
 import { getEnv } from "@/config/env";
+import { readBoundedTextBody } from "@/lib/blocks/public-access";
 import { verifyStandardWebhookSignature } from "@/lib/billing/dodo";
 import { processDodoWebhookEvent } from "@/lib/billing/webhooks";
 import { logger } from "@/lib/logger";
@@ -13,7 +14,23 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  const rawBody = await request.text();
+  const bodyRead = await readBoundedTextBody(request, env.WEBHOOK_MAX_BODY_BYTES);
+  if (!bodyRead.ok) {
+    return Response.json(
+      {
+        error:
+          bodyRead.reason === "too_large"
+            ? "Webhook payload too large."
+            : "Failed to read webhook body.",
+      },
+      {
+        status: bodyRead.reason === "too_large" ? 413 : 400,
+        headers: { "Cache-Control": "private, no-store" },
+      }
+    );
+  }
+
+  const rawBody = bodyRead.text;
   const webhookId = request.headers.get("webhook-id");
   const webhookTimestamp = request.headers.get("webhook-timestamp");
   const webhookSignature = request.headers.get("webhook-signature");

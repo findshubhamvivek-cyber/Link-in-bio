@@ -6,7 +6,6 @@ import { users, workspaceMembers, workspaces } from "@/db/schema";
 import { sha256Hex } from "@/lib/trust/crypto";
 
 export const PROSPECT_POOL_USER_ID = "system-prospect-pool";
-const PROSPECT_POOL_PROFILE_LIMIT = 1_000_000;
 const FAR_FUTURE_YEAR = 2099;
 
 export function generateOpaqueToken(): string {
@@ -90,7 +89,7 @@ export async function ensureProspectPoolWorkspace(db: Database = getDb()) {
       plan: "PRO",
       subscriptionStatus: "PROSPECT",
       accessExpiresAt: new Date(Date.UTC(FAR_FUTURE_YEAR, 0, 1)),
-      profileLimit: PROSPECT_POOL_PROFILE_LIMIT,
+      profileLimit: env.PROSPECT_POOL_PROFILE_LIMIT,
     })
     .onConflictDoNothing({ target: workspaces.ownerId })
     .returning();

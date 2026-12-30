@@ -2,7 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { and, count, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getEnv } from "@/config/env";
-import { customDomains, profiles } from "@/db/schema";
+import { customDomains, profiles, workspaces } from "@/db/schema";
 import { markDomainDirty } from "@/lib/cache/purge-batcher";
 import {
   createCloudflareCustomHostname,
@@ -13,8 +13,24 @@ import {
   normalizeAndValidateHostname,
   syncCustomDomainStatus,
 } from "@/lib/domains/cloudflare-saas";
+import { logger } from "@/lib/logger";
 import { createTRPCRouter, protectedProcedure } from "../init";
 import { assertWorkspaceFullAccess } from "./workspace";
+
+function isUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code =
+    "code" in error && typeof error.code === "string"
+      ? error.code
+      : "cause" in error &&
+          error.cause &&
+          typeof error.cause === "object" &&
+          "code" in error.cause &&
+          typeof error.cause.code === "string"
+        ? error.cause.code
+        : null;
+  return code === "23505";
+}
 
 export const domainRouter = createTRPCRouter({
   list: protectedProcedure.query(async ({ ctx }) => {
@@ -134,24 +150,85 @@ export const domainRouter = createTRPCRouter({
       }
 
       const now = new Date();
-      const [created] = await ctx.db
-        .insert(customDomains)
-        .values({
-          workspaceId: ctx.workspace.id,
-          profileId: targetProfileId,
-          hostname: normalizedHost,
-          targetType: input.targetType,
-          status: cfResult.status,
-          sslStatus: cfResult.sslStatus,
-          cfHostnameId: cfResult.cfHostnameId,
-          txtName: cfResult.txtName,
-          txtValue: cfResult.txtValue,
-          cnameTarget: getCnameTargetHost(),
-          lastCheckedAt: now,
-          verifiedAt: cfResult.status === "ACTIVE" ? now : null,
-          lastError: cfResult.lastError,
-        })
-        .returning();
+      let created: typeof customDomains.$inferSelect;
+      try {
+        created = await ctx.db.transaction(async (tx) => {
+          const [lockedWs] = await tx
+            .select({ id: workspaces.id, plan: workspaces.plan })
+            .from(workspaces)
+            .where(eq(workspaces.id, ctx.workspace.id))
+            .for("update");
+
+          if (!lockedWs || lockedWs.plan !== "PRO") {
+            throw new TRPCError({
+              code: "FORBIDDEN",
+              message: "Custom domains require the Pro plan.",
+            });
+          }
+
+          const [lockedCount] = await tx
+            .select({ total: count() })
+            .from(customDomains)
+            .where(eq(customDomains.workspaceId, ctx.workspace.id));
+
+          if (Number(lockedCount?.total ?? 0) >= env.MAX_CUSTOM_DOMAINS_PRO) {
+            throw new TRPCError({
+              code: "FORBIDDEN",
+              message: `Pro workspaces support up to ${env.MAX_CUSTOM_DOMAINS_PRO} custom domains.`,
+            });
+          }
+
+          const [dup] = await tx
+            .select({ id: customDomains.id })
+            .from(customDomains)
+            .where(eq(customDomains.hostname, normalizedHost))
+            .limit(1);
+
+          if (dup) {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "This domain is already connected to a workspace.",
+            });
+          }
+
+          const [row] = await tx
+            .insert(customDomains)
+            .values({
+              workspaceId: ctx.workspace.id,
+              profileId: targetProfileId,
+              hostname: normalizedHost,
+              targetType: input.targetType,
+              status: cfResult.status,
+              sslStatus: cfResult.sslStatus,
+              cfHostnameId: cfResult.cfHostnameId,
+              txtName: cfResult.txtName,
+              txtValue: cfResult.txtValue,
+              cnameTarget: getCnameTargetHost(),
+              lastCheckedAt: now,
+              verifiedAt: cfResult.status === "ACTIVE" ? now : null,
+              lastError: cfResult.lastError,
+            })
+            .returning();
+          return row;
+        });
+      } catch (error) {
+        if (cfResult.cfHostnameId) {
+          await deleteCloudflareCustomHostname(cfResult.cfHostnameId).catch((cleanupErr) => {
+            logger.warn(
+              { err: cleanupErr, cfHostnameId: cfResult.cfHostnameId, hostname: normalizedHost },
+              "Failed to roll back Cloudflare custom hostname after DB insert failure"
+            );
+          });
+        }
+        if (error instanceof TRPCError) throw error;
+        if (isUniqueViolation(error)) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "This domain is already connected to a workspace.",
+          });
+        }
+        throw error;
+      }
 
       await invalidateCustomDomainCache(created.hostname);
       return created;
@@ -164,6 +241,13 @@ export const domainRouter = createTRPCRouter({
         ctx.workspace,
         "Your workspace is in Lite mode. Reactivate your Pro plan to verify custom domains."
       );
+
+      if (ctx.workspace.plan !== "PRO") {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "Custom domains require the Pro plan. Upgrade to verify your domain.",
+        });
+      }
 
       const [owned] = await ctx.db
         .select({ id: customDomains.id })
@@ -208,6 +292,13 @@ export const domainRouter = createTRPCRouter({
         ctx.workspace,
         "Your workspace is in Lite mode. Reactivate your Pro plan to update custom domains."
       );
+
+      if (ctx.workspace.plan !== "PRO") {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "Custom domains require the Pro plan. Upgrade to manage domain targets.",
+        });
+      }
 
       if (input.profileId) {
         const [ownedProfile] = await ctx.db
@@ -274,8 +365,17 @@ export const domainRouter = createTRPCRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Custom domain not found." });
       }
 
-      if (existing.cfHostnameId) {
-        await deleteCloudflareCustomHostname(existing.cfHostnameId).catch(() => false);
+      if (existing.cfHostnameId && isCloudflareSaasConfigured()) {
+        const removed = await deleteCloudflareCustomHostname(existing.cfHostnameId).catch(
+          () => false
+        );
+        if (!removed) {
+          throw new TRPCError({
+            code: "BAD_GATEWAY",
+            message:
+              "Could not remove the custom hostname from Cloudflare. Please retry in a moment.",
+          });
+        }
       }
 
       await ctx.db.delete(customDomains).where(eq(customDomains.id, existing.id));

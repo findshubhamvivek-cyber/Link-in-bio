@@ -87,9 +87,10 @@ export interface FlushDirtyTagsResult {
 }
 
 /**
- * Drains up to CF_PURGE_MAX_TAGS_PER_REQUEST (<= 100) dirty profile tags atomically via SPOP
- * and issues a single Cloudflare Purge-by-Cache-Tag API request.
- * On transient Cloudflare failure, popped tags are atomically re-queued via SADD.
+ * Crash-safe batch purge: peeks up to CF_PURGE_MAX_TAGS_PER_REQUEST (<= 100) dirty tags
+ * via SRANDMEMBER, issues a single Cloudflare Purge-by-Cache-Tag request with a strict
+ * timeout, and removes the tags via SREM only after Cloudflare confirms success.
+ * If the worker crashes mid-request or Cloudflare fails, zero tags are lost.
  */
 export async function flushDirtyCacheTags(
   options: FlushDirtyTagsOptions = {}
@@ -122,11 +123,11 @@ export async function flushDirtyCacheTags(
     );
   }
 
-  const rawPopped: unknown = await redis.spop(redisKey, maxTags);
-  const tags = Array.isArray(rawPopped)
-    ? rawPopped.filter((t): t is string => typeof t === "string" && t.length > 0)
-    : typeof rawPopped === "string" && rawPopped.length > 0
-      ? [rawPopped]
+  const rawPeeked: unknown = await redis.srandmember(redisKey, maxTags);
+  const tags = Array.isArray(rawPeeked)
+    ? rawPeeked.filter((t): t is string => typeof t === "string" && t.length > 0)
+    : typeof rawPeeked === "string" && rawPeeked.length > 0
+      ? [rawPeeked]
       : [];
 
   if (tags.length === 0) {
@@ -140,6 +141,7 @@ export async function flushDirtyCacheTags(
   }
 
   if (!zoneId || !apiToken) {
+    await redis.srem(redisKey, ...tags);
     logger.debug(
       { tagCount: tags.length },
       "Cloudflare CF_ZONE_ID/CF_API_TOKEN not configured; draining dirty tags locally"
@@ -161,6 +163,7 @@ export async function flushDirtyCacheTags(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ tags }),
+      signal: AbortSignal.timeout(env.CF_PURGE_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -173,6 +176,7 @@ export async function flushDirtyCacheTags(
       throw new Error(`Cloudflare purge rejected tags: ${JSON.stringify(payload.errors ?? [])}`);
     }
 
+    await redis.srem(redisKey, ...tags);
     const remainingBacklog = await redis.scard(redisKey);
     logger.info(
       { purgedCount: tags.length, remainingBacklog },
@@ -187,12 +191,11 @@ export async function flushDirtyCacheTags(
       requeued: false,
     };
   } catch (error) {
-    // Re-queue tags so no profile stays permanently stale on transient Cloudflare error
-    await redis.sadd(redisKey, ...tags);
+    // Tags were never removed from the Redis set, so they remain queued for the next retry
     const remainingBacklog = await redis.scard(redisKey);
     logger.error(
       { err: error, requeuedCount: tags.length, remainingBacklog },
-      "Cloudflare cache purge failed; tags re-queued"
+      "Cloudflare cache purge failed; tags preserved in backlog for retry"
     );
     return {
       purgedCount: 0,
@@ -202,6 +205,35 @@ export async function flushDirtyCacheTags(
       requeued: true,
     };
   }
+}
+
+/**
+ * Drains multiple batches per scheduler tick (up to CF_PURGE_MAX_BATCHES_PER_TICK)
+ * while respecting Cloudflare Free plan rate limits and stopping immediately on error.
+ */
+export async function flushDirtyCacheTagsLoop(
+  options: FlushDirtyTagsOptions & { maxBatches?: number } = {}
+): Promise<{ totalPurged: number; batchesRun: number; remainingBacklog: number }> {
+  const env = getEnv();
+  const maxBatches = options.maxBatches ?? env.CF_PURGE_MAX_BATCHES_PER_TICK;
+  let totalPurged = 0;
+  let batchesRun = 0;
+  let remainingBacklog = 0;
+
+  for (let i = 0; i < maxBatches; i++) {
+    const result = await flushDirtyCacheTags(options);
+    remainingBacklog = result.remainingBacklog;
+    if (result.requeued || result.tags.length === 0) {
+      break;
+    }
+    batchesRun += 1;
+    totalPurged += result.purgedCount;
+    if (remainingBacklog === 0) {
+      break;
+    }
+  }
+
+  return { totalPurged, batchesRun, remainingBacklog };
 }
 
 export async function purgeByHostsOrPrefixes(input: {
@@ -237,6 +269,7 @@ export async function purgeByHostsOrPrefixes(input: {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(env.CF_PURGE_TIMEOUT_MS),
   });
 
   if (!response.ok) {

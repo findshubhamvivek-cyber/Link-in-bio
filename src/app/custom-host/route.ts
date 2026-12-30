@@ -3,7 +3,7 @@ import type Redis from "ioredis";
 import { renderVcardResponseForSlug } from "@/app/bio/[slug]/vcf/route";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
-import { profiles, workspaces } from "@/db/schema";
+import { profiles, users, workspaces } from "@/db/schema";
 import {
   resolveCustomDomainHost,
   stripPortAndNormalizeHost,
@@ -73,43 +73,96 @@ export async function handleCustomHostRequest(
   });
 
   if (!domain || domain.status !== "ACTIVE") {
+    const headers: Record<string, string> = {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": rscBypass
+        ? "private, no-store"
+        : `public, s-maxage=${env.PUBLIC_NOT_FOUND_CACHE_SECONDS}`,
+    };
+    if (domain) {
+      headers["Cache-Tag"] = `d-${domain.id}`;
+    }
     return new Response("Domain not configured", {
+      status: 404,
+      headers,
+    });
+  }
+
+  const [wsRecord] = await db
+    .select({
+      workspace: workspaces,
+      ownerDeletedAt: users.deletedAt,
+    })
+    .from(workspaces)
+    .innerJoin(users, eq(users.id, workspaces.ownerId))
+    .where(eq(workspaces.id, domain.workspaceId))
+    .limit(1);
+
+  if (
+    !wsRecord ||
+    wsRecord.ownerDeletedAt ||
+    wsRecord.workspace.subscriptionStatus === "PROSPECT"
+  ) {
+    return new Response("Not found", {
       status: 404,
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": rscBypass
           ? "private, no-store"
           : `public, s-maxage=${env.PUBLIC_NOT_FOUND_CACHE_SECONDS}`,
+        "Cache-Tag": `d-${domain.id}`,
       },
     });
   }
 
   if (domain.targetType === "SHORTLINK") {
-    const segments = cleanPath.split("/").filter(Boolean);
-    if (segments.length === 1) {
-      return handleShortLinkRedirect(request, segments[0], {
-        domainId: domain.id,
-        db,
-        now,
-        queueRedis: options.queueRedis,
-        analyticsListKey: options.analyticsListKey,
+    // Custom shortlink domains require the PRO plan (Starter downgrades deactivate custom domains)
+    if (wsRecord.workspace.plan !== "PRO") {
+      return new Response("Not found", {
+        status: 404,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": rscBypass
+            ? "private, no-store"
+            : `public, s-maxage=${env.PUBLIC_NOT_FOUND_CACHE_SECONDS}`,
+          "Cache-Tag": `d-${domain.id}`,
+        },
       });
     }
 
-    // Root on a SHORTLINK domain redirects to its attached profile (if any)
+    const segments = cleanPath.split("/").filter(Boolean);
+    if (segments.length === 1) {
+      const shortRes = await handleShortLinkRedirect(request, segments[0], {
+        domainId: domain.id,
+        db,
+        now,
+        cacheRedis: options.cacheRedis,
+        queueRedis: options.queueRedis,
+        analyticsListKey: options.analyticsListKey,
+      });
+      return appendDomainCacheTag(shortRes, domain.id);
+    }
+
+    // Root on a SHORTLINK domain redirects to its attached active, non-suspended profile (if any)
     if (segments.length === 0 && domain.profileId) {
       const [attached] = await db
-        .select({ slug: profiles.slug })
+        .select({
+          id: profiles.id,
+          slug: profiles.slug,
+          isSuspended: profiles.isSuspended,
+        })
         .from(profiles)
         .where(eq(profiles.id, domain.profileId))
         .limit(1);
-      if (attached) {
+      if (attached && !attached.isSuspended) {
         return new Response(null, {
           status: 302,
           headers: {
             Location: `${env.PUBLIC_URL.replace(/\/$/, "")}/${encodeURIComponent(attached.slug)}`,
-            "Cache-Control": "public, s-maxage=300",
-            "Cache-Tag": `d-${domain.id}`,
+            "Cache-Control": rscBypass
+              ? "private, no-store"
+              : `public, s-maxage=${env.CUSTOM_HOST_REDIRECT_CACHE_SECONDS}`,
+            "Cache-Tag": `p-${attached.id}, d-${domain.id}`,
           },
         });
       }
@@ -120,6 +173,7 @@ export async function handleCustomHostRequest(
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": "private, no-store",
+        "Cache-Tag": `d-${domain.id}`,
       },
     });
   }
@@ -136,17 +190,13 @@ export async function handleCustomHostRequest(
     });
   }
 
-  const [record] = await db
-    .select({
-      profile: profiles,
-      workspace: workspaces,
-    })
+  const [profile] = await db
+    .select()
     .from(profiles)
-    .innerJoin(workspaces, eq(workspaces.id, profiles.workspaceId))
     .where(eq(profiles.id, domain.profileId))
     .limit(1);
 
-  if (!record) {
+  if (!profile) {
     return new Response("Not found", {
       status: 404,
       headers: {
@@ -157,26 +207,26 @@ export async function handleCustomHostRequest(
     });
   }
 
-  // Lite mode degradation (v1.1 §2.4): temporary redirect to creator's live Lite page on PUBLIC_URL
-  if (
-    !record.profile.isSuspended &&
-    record.workspace.subscriptionStatus !== "PROSPECT" &&
-    !isWorkspaceFullAccess(record.workspace, now)
-  ) {
-    const liteUrl = `${env.PUBLIC_URL.replace(/\/$/, "")}/${encodeURIComponent(record.profile.slug)}`;
+  // Non-Pro downgrade OR Lite mode degradation (v1.1 §2.4): temporary 302 redirect to live page on PUBLIC_URL
+  const canServeWhiteLabelPro =
+    wsRecord.workspace.plan === "PRO" && isWorkspaceFullAccess(wsRecord.workspace, now);
+  if (!profile.isSuspended && !canServeWhiteLabelPro) {
+    const fallbackUrl = `${env.PUBLIC_URL.replace(/\/$/, "")}/${encodeURIComponent(profile.slug)}`;
     return new Response(null, {
       status: 302,
       headers: {
-        Location: liteUrl,
-        "Cache-Control": rscBypass ? "private, no-store" : "public, s-maxage=300",
-        "Cache-Tag": `p-${record.profile.id}, d-${domain.id}`,
+        Location: fallbackUrl,
+        "Cache-Control": rscBypass
+          ? "private, no-store"
+          : `public, s-maxage=${env.CUSTOM_HOST_REDIRECT_CACHE_SECONDS}`,
+        "Cache-Tag": `p-${profile.id}, d-${domain.id}`,
       },
     });
   }
 
   const segments = cleanPath.split("/").filter(Boolean);
   if (segments.length === 1 && segments[0].toLowerCase() === "vcf") {
-    const vcfRes = await renderVcardResponseForSlug(record.profile.slug, { db, now });
+    const vcfRes = await renderVcardResponseForSlug(profile.slug, { db, now });
     return appendDomainCacheTag(vcfRes, domain.id);
   }
 
@@ -186,17 +236,19 @@ export async function handleCustomHostRequest(
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": `public, s-maxage=${env.PUBLIC_NOT_FOUND_CACHE_SECONDS}`,
-        "Cache-Tag": `p-${record.profile.id}, d-${domain.id}`,
+        "Cache-Tag": `p-${profile.id}, d-${domain.id}`,
       },
     });
   }
 
   const activeTabSlug = segments.length === 1 ? segments[0].toLowerCase() : null;
-  const bioRes = await renderBioResponseForSlug(record.profile.slug, {
+  const bioRes = await renderBioResponseForSlug(profile.slug, {
     db,
     now,
     request,
     activeTabSlug,
+    isCustomDomain: true,
+    servingHost: domain.hostname,
   });
   return appendDomainCacheTag(bioRes, domain.id);
 }

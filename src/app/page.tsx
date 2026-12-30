@@ -36,6 +36,12 @@ export default async function HomePage() {
 
           <nav className="flex items-center gap-3" aria-label="Primary">
             <Link
+              href="/tools"
+              className="inline-flex h-11 items-center rounded-full px-4 text-sm font-semibold text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface)]"
+            >
+              Free tools
+            </Link>
+            <Link
               href="/pricing"
               className="inline-flex h-11 items-center rounded-full px-4 text-sm font-semibold text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface)]"
             >
@@ -195,6 +201,9 @@ export default async function HomePage() {
             &copy; {new Date().getUTCFullYear()} {env.LEGAL_ENTITY_NAME}
           </span>
           <nav className="flex flex-wrap items-center gap-5" aria-label="Footer">
+            <Link href="/tools" className="hover:text-[var(--color-ink)] hover:underline">
+              Free tools
+            </Link>
             <Link href="/pricing" className="hover:text-[var(--color-ink)] hover:underline">
               Pricing
             </Link>

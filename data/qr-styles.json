@@ -35,5 +35,10 @@
     "bgColor": "#FFFFFF",
     "frameStyle": "pill_bottom",
     "frameLabel": "Scan to open"
+  },
+  "pngExport": {
+    "minWidth": 256,
+    "maxWidth": 2048,
+    "defaultWidth": 1024
   }
 }

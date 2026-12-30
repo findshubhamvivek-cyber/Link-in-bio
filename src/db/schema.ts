@@ -26,6 +26,12 @@ import type {
   VcardConfig,
 } from "@/lib/schemas/bio";
 import type { QrDesignConfig } from "@/lib/schemas/growth-tools";
+import type { EspConnectionConfig } from "@/lib/esp/providers";
+import type {
+  AiDiffEntry,
+  AiProfilePatch,
+  AiProfileSnapshot,
+} from "@/lib/ai/schemas";
 
 export const userRoleEnum = pgEnum("user_role", ["USER", "ADMIN"]);
 export const planTierEnum = pgEnum("plan_tier", ["STARTER", "PRO"]);
@@ -126,6 +132,29 @@ export const qrTargetTypeEnum = pgEnum("qr_target_type", [
   "BLOCK",
   "SHORTLINK",
   "CUSTOM_URL",
+]);
+export const espProviderEnum = pgEnum("esp_provider", [
+  "MAILCHIMP",
+  "KIT",
+  "BEEHIIV",
+  "WEBHOOK",
+]);
+export const espDeliveryStatusEnum = pgEnum("esp_delivery_status", [
+  "PENDING",
+  "DELIVERED",
+  "FAILED",
+  "SKIPPED",
+]);
+export const aiFeatureEnum = pgEnum("ai_feature", [
+  "PAGE_EDITOR",
+  "WORDMARK",
+  "VISITOR_CHAT",
+]);
+export const aiEditSessionStatusEnum = pgEnum("ai_edit_session_status", [
+  "PREVIEW",
+  "APPLIED",
+  "UNDONE",
+  "DISCARDED",
 ]);
 
 export interface BulkProspectRowReport {
@@ -806,6 +835,7 @@ export const qrCodes = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     profileId: uuid("profile_id").references(() => profiles.id, { onDelete: "set null" }),
+    blockId: uuid("block_id").references(() => blocks.id, { onDelete: "set null" }),
     shortLinkId: uuid("short_link_id").references(() => shortLinks.id, {
       onDelete: "set null",
     }),
@@ -840,6 +870,7 @@ export const prospectImportBatches = pgTable(
     status: bulkImportStatusEnum("status").notNull().default("QUEUED"),
     rowsReport: jsonb("rows_report").$type<BulkProspectRowReport[]>().notNull().default([]),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
   },
   (table) => [
@@ -875,4 +906,150 @@ export const instagramConnections = pgTable(
     index("instagram_connections_token_expires_idx").on(table.tokenExpiresAt),
   ]
 );
+
+// Release v1.2 Phase 1: Public REST API (/api/v1/*) & Scoped API Keys
+export const apiKeys = pgTable(
+  "api_keys",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    keyPrefix: text("key_prefix").notNull(),
+    keyHash: text("key_hash").notNull().unique(),
+    scopes: text("scopes").array().notNull(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("api_keys_workspace_revoked_idx").on(table.workspaceId, table.revokedAt),
+  ]
+);
+
+// Release v1.2 Phase 2: ESP Integrations & Automated Lead Sync
+export const espConnections = pgTable(
+  "esp_connections",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    profileId: uuid("profile_id").references(() => profiles.id, { onDelete: "cascade" }),
+    provider: espProviderEnum("provider").notNull(),
+    label: text("label").notNull(),
+    isEnabled: boolean("is_enabled").notNull().default(true),
+    secretEnc: text("secret_enc").notNull(),
+    secretHint: text("secret_hint").notNull(),
+    config: jsonb("config").$type<EspConnectionConfig>().notNull(),
+    syncFormSubmissions: boolean("sync_form_submissions").notNull().default(true),
+    syncLeadGates: boolean("sync_lead_gates").notNull().default(true),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("esp_connections_workspace_enabled_idx").on(table.workspaceId, table.isEnabled),
+    index("esp_connections_profile_idx").on(table.profileId),
+  ]
+);
+
+export const espDeliveryLogs = pgTable(
+  "esp_delivery_logs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => espConnections.id, { onDelete: "cascade" }),
+    submissionId: uuid("submission_id").references(() => formSubmissions.id, {
+      onDelete: "set null",
+    }),
+    status: espDeliveryStatusEnum("status").notNull().default("PENDING"),
+    attempts: integer("attempts").notNull().default(0),
+    httpStatus: integer("http_status"),
+    errorMessage: text("error_message"),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("esp_delivery_logs_conn_submission_uidx").on(
+      table.connectionId,
+      table.submissionId
+    ),
+    index("esp_delivery_logs_conn_created_idx").on(table.connectionId, table.createdAt),
+    index("esp_delivery_logs_created_idx").on(table.createdAt),
+  ]
+);
+
+// Release v1.2 Phase 3: AI Studio & Visitor AI Chat
+export const aiEditSessions = pgTable(
+  "ai_edit_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    profileId: uuid("profile_id")
+      .notNull()
+      .references(() => profiles.id, { onDelete: "cascade" }),
+    createdByUserId: text("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    prompt: text("prompt").notNull(),
+    status: aiEditSessionStatusEnum("status").notNull().default("PREVIEW"),
+    summary: text("summary").notNull(),
+    beforeSnapshot: jsonb("before_snapshot").$type<AiProfileSnapshot>().notNull(),
+    proposedPatch: jsonb("proposed_patch").$type<AiProfilePatch>().notNull(),
+    diffEntries: jsonb("diff_entries").$type<AiDiffEntry[]>().notNull().default([]),
+    model: text("model").notNull(),
+    promptTokens: integer("prompt_tokens").notNull().default(0),
+    completionTokens: integer("completion_tokens").notNull().default(0),
+    appliedAt: timestamp("applied_at", { withTimezone: true }),
+    undoneAt: timestamp("undone_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("ai_edit_sessions_profile_created_idx").on(table.profileId, table.createdAt),
+    index("ai_edit_sessions_workspace_created_idx").on(table.workspaceId, table.createdAt),
+    index("ai_edit_sessions_created_idx").on(table.createdAt),
+  ]
+);
+
+export const aiUsageLedger = pgTable(
+  "ai_usage_ledger",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    profileId: uuid("profile_id").references(() => profiles.id, { onDelete: "set null" }),
+    feature: aiFeatureEnum("feature").notNull(),
+    model: text("model").notNull(),
+    promptTokens: integer("prompt_tokens").notNull().default(0),
+    completionTokens: integer("completion_tokens").notNull().default(0),
+    totalTokens: integer("total_tokens").notNull().default(0),
+    periodKey: text("period_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("ai_usage_ledger_workspace_period_idx").on(table.workspaceId, table.periodKey),
+    index("ai_usage_ledger_created_idx").on(table.createdAt),
+  ]
+);
+
+
+
 

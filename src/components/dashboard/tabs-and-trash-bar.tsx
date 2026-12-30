@@ -1,7 +1,20 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Layers, Plus, RotateCcw, Star, Trash2, X } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Eye,
+  EyeOff,
+  Layers,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Button, Card, Input, PillBadge } from "@/components/ui/primitives";
 import { useTRPC } from "@/trpc/client";
@@ -13,6 +26,7 @@ interface TabsAndTrashBarProps {
   tabs: StudioProfileTab[];
   trashCount: number;
   maxTabs: number;
+  retentionDays: number;
   isProPlan: boolean;
   selectedTabId: string | null;
   onSelectTabId: (tabId: string | null) => void;
@@ -24,6 +38,7 @@ export function TabsAndTrashBar({
   tabs,
   trashCount,
   maxTabs,
+  retentionDays,
   isProPlan,
   selectedTabId,
   onSelectTabId,
@@ -34,6 +49,9 @@ export function TabsAndTrashBar({
   const [showAddTab, setShowAddTab] = useState(false);
   const [newTabLabel, setNewTabLabel] = useState("");
   const [newTabSlug, setNewTabSlug] = useState("");
+  const [editingTabId, setEditingTabId] = useState<string | null>(null);
+  const [editTabLabel, setEditTabLabel] = useState("");
+  const [editTabSlug, setEditTabSlug] = useState("");
   const [tabFeedback, setTabFeedback] = useState<string | null>(null);
   const [showTrash, setShowTrash] = useState(false);
 
@@ -68,6 +86,17 @@ export function TabsAndTrashBar({
   const updateTabMutation = useMutation(
     trpc.tab.update.mutationOptions({
       onSuccess: async () => {
+        setEditingTabId(null);
+        setTabFeedback(null);
+        await refreshProfile();
+      },
+      onError: (err) => setTabFeedback(err.message),
+    })
+  );
+
+  const reorderTabsMutation = useMutation(
+    trpc.tab.reorder.mutationOptions({
+      onSuccess: async () => {
         setTabFeedback(null);
         await refreshProfile();
       },
@@ -80,6 +109,9 @@ export function TabsAndTrashBar({
       onSuccess: async (res) => {
         if (selectedTabId === res.deletedId) {
           onSelectTabId(null);
+        }
+        if (editingTabId === res.deletedId) {
+          setEditingTabId(null);
         }
         await refreshProfile();
       },
@@ -110,6 +142,28 @@ export function TabsAndTrashBar({
       profileId,
       label: newTabLabel.trim(),
       slug: newTabSlug.trim() || undefined,
+    });
+  }
+
+  function handleSaveTabEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingTabId || !editTabLabel.trim()) return;
+    updateTabMutation.mutate({
+      tabId: editingTabId,
+      label: editTabLabel.trim(),
+      slug: editTabSlug.trim() || undefined,
+    });
+  }
+
+  function moveTab(index: number, delta: -1 | 1) {
+    const target = index + delta;
+    if (target < 0 || target >= tabs.length) return;
+    const reordered = [...tabs];
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(target, 0, moved);
+    reorderTabsMutation.mutate({
+      profileId,
+      orderedTabIds: reordered.map((t) => t.id),
     });
   }
 
@@ -165,7 +219,7 @@ export function TabsAndTrashBar({
             All blocks
           </button>
 
-          {tabs.map((tab) => {
+          {tabs.map((tab, idx) => {
             const isSelected = selectedTabId === tab.id;
             return (
               <div
@@ -174,7 +228,7 @@ export function TabsAndTrashBar({
                   isSelected
                     ? "border-[var(--color-brand)] bg-[var(--color-brand-tint)] text-[var(--color-brand-active)]"
                     : "border-[var(--color-border-strong)] bg-[var(--color-canvas)]"
-                }`}
+                } ${!tab.isVisible ? "opacity-60" : ""}`}
               >
                 <button
                   type="button"
@@ -183,16 +237,72 @@ export function TabsAndTrashBar({
                 >
                   {tab.label}
                   {tab.isDefault ? " · Main" : ""}
+                  {!tab.isVisible ? " · Hidden" : ""}
                 </button>
                 {isProPlan && !tab.isDefault ? (
                   <span className="hidden text-[10px] font-mono text-[var(--color-ink-secondary)] sm:inline">
                     /{profileSlug}/{tab.slug}
                   </span>
                 ) : null}
+                {idx > 0 ? (
+                  <button
+                    type="button"
+                    title={`Move ${tab.label} left`}
+                    disabled={reorderTabsMutation.isPending}
+                    onClick={() => moveTab(idx, -1)}
+                    className="rounded-full p-1 text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface)] hover:text-[var(--color-ink)] cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3 w-3" />
+                  </button>
+                ) : null}
+                {idx < tabs.length - 1 ? (
+                  <button
+                    type="button"
+                    title={`Move ${tab.label} right`}
+                    disabled={reorderTabsMutation.isPending}
+                    onClick={() => moveTab(idx, 1)}
+                    className="rounded-full p-1 text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface)] hover:text-[var(--color-ink)] cursor-pointer"
+                  >
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  title={`Rename ${tab.label}`}
+                  onClick={() => {
+                    if (editingTabId === tab.id) {
+                      setEditingTabId(null);
+                    } else {
+                      setEditingTabId(tab.id);
+                      setEditTabLabel(tab.label);
+                      setEditTabSlug(tab.slug);
+                    }
+                  }}
+                  className="rounded-full p-1 text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface)] hover:text-[var(--color-ink)] cursor-pointer"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+                {!tab.isDefault ? (
+                  <button
+                    type="button"
+                    title={tab.isVisible ? `Hide tab ${tab.label}` : `Show tab ${tab.label}`}
+                    disabled={updateTabMutation.isPending}
+                    onClick={() =>
+                      updateTabMutation.mutate({
+                        tabId: tab.id,
+                        isVisible: !tab.isVisible,
+                      })
+                    }
+                    className="rounded-full p-1 text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface)] hover:text-[var(--color-ink)] cursor-pointer"
+                  >
+                    {tab.isVisible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                  </button>
+                ) : null}
                 {!tab.isDefault ? (
                   <button
                     type="button"
                     title="Make default tab"
+                    disabled={updateTabMutation.isPending}
                     onClick={() =>
                       updateTabMutation.mutate({ tabId: tab.id, isDefault: true })
                     }
@@ -204,6 +314,7 @@ export function TabsAndTrashBar({
                 <button
                   type="button"
                   title={`Delete tab ${tab.label}`}
+                  disabled={deleteTabMutation.isPending}
                   onClick={() => deleteTabMutation.mutate({ tabId: tab.id })}
                   className="rounded-full p-1 text-[var(--color-ink-secondary)] hover:bg-[var(--color-danger-tint)] hover:text-[var(--color-danger)] cursor-pointer"
                 >
@@ -213,6 +324,43 @@ export function TabsAndTrashBar({
             );
           })}
         </div>
+
+        {editingTabId ? (
+          <form
+            onSubmit={handleSaveTabEdit}
+            className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--color-border)] pt-3"
+          >
+            <Input
+              className="max-w-[180px]"
+              placeholder="Tab label"
+              aria-label="Edit tab label"
+              value={editTabLabel}
+              onChange={(e) => setEditTabLabel(e.target.value)}
+              maxLength={32}
+              required
+            />
+            <Input
+              className="max-w-[160px]"
+              placeholder="URL slug"
+              aria-label="Edit tab slug"
+              value={editTabSlug}
+              onChange={(e) => setEditTabSlug(e.target.value)}
+              maxLength={32}
+            />
+            <Button type="submit" size="sm" disabled={updateTabMutation.isPending}>
+              <Check className="h-3.5 w-3.5" />
+              {updateTabMutation.isPending ? "Saving..." : "Save tab"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setEditingTabId(null)}
+            >
+              Cancel
+            </Button>
+          </form>
+        ) : null}
 
         {showAddTab ? (
           <form
@@ -251,7 +399,8 @@ export function TabsAndTrashBar({
             <div>
               <h3 className="text-sm font-bold">Recently deleted blocks</h3>
               <p className="text-xs text-[var(--color-ink-secondary)]">
-                Deleted blocks stay recoverable here for 30 days before automatic purge.
+                Deleted blocks stay recoverable here for {retentionDays} days before automatic
+                purge.
               </p>
             </div>
             <div className="flex items-center gap-2">

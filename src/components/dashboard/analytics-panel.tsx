@@ -1,7 +1,16 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, BarChart3, Globe, Lock, MousePointerClick, Eye } from "lucide-react";
+import {
+  ArrowUpRight,
+  BarChart3,
+  Eye,
+  Globe,
+  Link2,
+  Lock,
+  MousePointerClick,
+  QrCode,
+} from "lucide-react";
 import { useState } from "react";
 import { Button, Card, PillBadge } from "@/components/ui/primitives";
 import { useTRPC } from "@/trpc/client";
@@ -44,7 +53,9 @@ export function AnalyticsPanel({
 
   const maxDailyValue = Math.max(
     1,
-    ...data.dailySeries.map((pt) => Math.max(pt.views, pt.clicks))
+    ...data.dailySeries.map((pt) =>
+      Math.max(pt.views, pt.clicks + pt.shortlinkClicks + pt.qrScans)
+    )
   );
 
   return (
@@ -114,6 +125,32 @@ export function AnalyticsPanel({
               : "Clicks per unique view"}
           </p>
         </Card>
+
+        <Card className="p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-[var(--color-ink-secondary)]">
+            <span>Shortlink clicks</span>
+            <Link2 className="h-4 w-4 text-[var(--color-brand)]" />
+          </div>
+          <p className="mt-2 text-3xl font-bold tracking-[-0.03em]">
+            {data.totals.shortlinkClicks.toLocaleString("en-US")}
+          </p>
+          <p className="mt-1 text-xs text-[var(--color-ink-tertiary)]">
+            Verified redirect hits
+          </p>
+        </Card>
+
+        <Card className="p-5 sm:col-span-2">
+          <div className="flex items-center justify-between text-xs font-medium text-[var(--color-ink-secondary)]">
+            <span>Dynamic QR scans</span>
+            <QrCode className="h-4 w-4 text-[var(--color-brand)]" />
+          </div>
+          <p className="mt-2 text-3xl font-bold tracking-[-0.03em]">
+            {data.totals.qrScans.toLocaleString("en-US")}
+          </p>
+          <p className="mt-1 text-xs text-[var(--color-ink-tertiary)]">
+            Deduplicated scans from printed &amp; shared QR codes
+          </p>
+        </Card>
       </div>
 
       {data.locked ? (
@@ -152,7 +189,7 @@ export function AnalyticsPanel({
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="h-2.5 w-2.5 rounded-full bg-[var(--color-ink)]" />
-                  Clicks
+                  Clicks &amp; Scans
                 </span>
               </div>
             </div>
@@ -167,12 +204,13 @@ export function AnalyticsPanel({
                   viewBox={`0 0 ${Math.max(320, data.dailySeries.length * 22)} 148`}
                   className="h-40 w-full min-w-[320px]"
                   role="img"
-                  aria-label="Daily views and clicks chart"
+                  aria-label="Daily views, clicks, and QR scans chart"
                 >
                   {data.dailySeries.map((point, index) => {
                     const x = index * 22 + 4;
+                    const engagement = point.clicks + point.shortlinkClicks + point.qrScans;
                     const viewH = Math.round((point.views / maxDailyValue) * 108);
-                    const clickH = Math.round((point.clicks / maxDailyValue) * 108);
+                    const clickH = Math.round((engagement / maxDailyValue) * 108);
                     const showLabel =
                       index === 0 ||
                       index === data.dailySeries.length - 1 ||
@@ -198,9 +236,9 @@ export function AnalyticsPanel({
                           height={Math.max(2, clickH)}
                           rx={3}
                           fill="var(--color-ink)"
-                          opacity={point.clicks > 0 ? 0.85 : 0.12}
+                          opacity={engagement > 0 ? 0.85 : 0.12}
                         >
-                          <title>{`${point.date}: ${point.clicks} clicks`}</title>
+                          <title>{`${point.date}: ${point.clicks} link clicks, ${point.shortlinkClicks} shortlink clicks, ${point.qrScans} QR scans`}</title>
                         </rect>
                         {showLabel ? (
                           <text

@@ -1,0 +1,23 @@
+[
+  { "pattern": "google", "category": "major_brand" },
+  { "pattern": "apple", "category": "major_brand" },
+  { "pattern": "meta", "category": "major_brand" },
+  { "pattern": "instagram", "category": "major_brand" },
+  { "pattern": "whatsapp", "category": "major_brand" },
+  { "pattern": "youtube", "category": "major_brand" },
+  { "pattern": "paypal", "category": "financial_brand" },
+  { "pattern": "stripe", "category": "financial_brand" },
+  { "pattern": "razorpay", "category": "financial_brand" },
+  { "pattern": "coinbase", "category": "financial_brand" },
+  { "pattern": "binance", "category": "financial_brand" },
+  { "pattern": "metamask", "category": "financial_brand" },
+  { "pattern": "hdfcbank", "category": "financial_brand" },
+  { "pattern": "icicibank", "category": "financial_brand" },
+  { "pattern": "sbibank", "category": "financial_brand" },
+  { "pattern": "phonepe", "category": "financial_brand" },
+  { "pattern": "paytm", "category": "financial_brand" },
+  { "pattern": "microsoft", "category": "major_brand" },
+  { "pattern": "amazon", "category": "major_brand" },
+  { "pattern": "netflix", "category": "major_brand" },
+  { "pattern": "cloudflare", "category": "major_brand" }
+]

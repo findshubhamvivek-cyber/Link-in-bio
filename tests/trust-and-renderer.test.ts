@@ -198,7 +198,7 @@ describe("Phase 1: Trust Controls (Web Risk, Rate Limit, Turnstile) & Renderer v
     expect(suspendedRes.status).toBe(451);
     expect(await suspendedRes.text()).toContain("This page is unavailable");
 
-    // 5. Public abuse report submission writes to abuse_reports
+    // 5. Public abuse report rejects PROSPECT slugs (no existence oracle), and saves reports for non-prospect profiles
     const publicCaller = createCaller(
       await createTRPCContext({
         headers: new Headers({ "x-forwarded-for": "203.0.113.10" }),
@@ -206,6 +206,19 @@ describe("Phase 1: Trust Controls (Web Risk, Rate Limit, Turnstile) & Renderer v
         userOverride: null,
       })
     );
+    await expect(
+      publicCaller.report.submit({
+        slug,
+        reason: "phishing_or_malware",
+        details: "Should not reveal prospect existence",
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    await db
+      .update(workspaces)
+      .set({ subscriptionStatus: "ACTIVE" })
+      .where(eq(workspaces.ownerId, signUp.user.id));
+
     const reportResult = await publicCaller.report.submit({
       slug,
       reason: "phishing_or_malware",

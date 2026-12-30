@@ -165,8 +165,40 @@ export async function ingestAnalyticsBeacon(input: {
 }
 
 /**
+ * Shared bot-filter + 30-min Redis dedup gate for server-side redirects (/s/[code] and /q/[code]).
+ * Ensures empty/crawler UAs and repeated reload bursts neither inflate click/scan counters
+ * nor flood the analytics queue.
+ */
+export async function shouldCountServerRedirectHit(input: {
+  eventType: "SHORTLINK_CLICK" | "QR_SCAN";
+  targetKey: string;
+  headers: Headers;
+  now?: Date;
+  cacheRedis?: Redis;
+}): Promise<boolean> {
+  const userAgent = input.headers.get("user-agent") ?? "";
+  if (isBotUserAgent(userAgent)) {
+    return false;
+  }
+
+  const env = getEnv();
+  const now = input.now ?? new Date();
+  const clientIp = extractClientIp(input.headers);
+  const dailyIpHash = hashIpDaily(clientIp, env.BETTER_AUTH_SECRET, now);
+  const uaHash = sha256Hex(userAgent).slice(0, 24);
+  const dedupKey = `analytics:dedup:${dailyIpHash}:${uaHash}:${input.eventType}:${input.targetKey}`;
+
+  const cacheRedis = input.cacheRedis ?? getCacheRedis();
+  const acquired = await cacheRedis
+    .set(dedupKey, "1", "EX", env.ANALYTICS_DEDUP_TTL_SECONDS, "NX")
+    .catch(() => "OK");
+
+  return acquired === "OK";
+}
+
+/**
  * Server-side analytics enqueue for SHORTLINK_CLICK and QR_SCAN redirects.
- * Bot-filtered, zero cookies, non-blocking Redis list push for 5-second worker flush.
+ * Bot-filtered, 30-min deduplicated, zero cookies, non-blocking Redis list push for 5-second worker flush.
  */
 export async function enqueueServerAnalyticsEvent(input: {
   profileId: string;
@@ -175,16 +207,30 @@ export async function enqueueServerAnalyticsEvent(input: {
   pageMode: "FULL" | "LITE";
   headers: Headers;
   now?: Date;
+  cacheRedis?: Redis;
   queueRedis?: Redis;
   listKey?: string;
+  alreadyDeduplicated?: boolean;
 }): Promise<boolean> {
   const userAgent = input.headers.get("user-agent") ?? "";
-  if (userAgent.trim().length > 0 && isBotUserAgent(userAgent)) {
+  const now = input.now ?? new Date();
+
+  if (!input.alreadyDeduplicated) {
+    const allowed = await shouldCountServerRedirectHit({
+      eventType: input.eventType,
+      targetKey: input.targetId ?? input.profileId,
+      headers: input.headers,
+      now,
+      cacheRedis: input.cacheRedis,
+    });
+    if (!allowed) {
+      return false;
+    }
+  } else if (isBotUserAgent(userAgent)) {
     return false;
   }
 
   const env = getEnv();
-  const now = input.now ?? new Date();
   const rawCountry = input.headers.get("cf-ipcountry")?.trim().toUpperCase() ?? null;
   const countryCode =
     rawCountry && /^[A-Z]{2}$/.test(rawCountry) && rawCountry !== "XX"
@@ -198,7 +244,7 @@ export async function enqueueServerAnalyticsEvent(input: {
     pageMode: input.pageMode,
     referrerHost: normalizeReferrerHost(input.headers.get("referer")),
     countryCode,
-    deviceType: classifyDeviceType(userAgent || "Mozilla/5.0"),
+    deviceType: classifyDeviceType(userAgent),
     occurredAt: now.toISOString(),
   };
 

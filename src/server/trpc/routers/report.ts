@@ -1,8 +1,8 @@
 import { TRPCError } from "@trpc/server";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import { getEnv } from "@/config/env";
-import { abuseReports, profiles } from "@/db/schema";
+import { abuseReports, profiles, workspaces } from "@/db/schema";
 import { hashIpDaily } from "@/lib/trust/crypto";
 import { checkRateLimit } from "@/lib/trust/rate-limit";
 import { verifyTurnstileToken } from "@/lib/trust/turnstile";
@@ -57,7 +57,13 @@ export const reportRouter = createTRPCRouter({
       const [targetProfile] = await ctx.db
         .select({ id: profiles.id })
         .from(profiles)
-        .where(eq(profiles.slug, input.slug.toLowerCase()))
+        .innerJoin(workspaces, eq(workspaces.id, profiles.workspaceId))
+        .where(
+          and(
+            eq(profiles.slug, input.slug.toLowerCase()),
+            ne(workspaces.subscriptionStatus, "PROSPECT")
+          )
+        )
         .limit(1);
 
       if (!targetProfile) {

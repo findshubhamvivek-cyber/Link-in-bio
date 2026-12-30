@@ -17,7 +17,7 @@ import { authClient } from "@/lib/auth-client";
 import type { BillingCurrency, BillingInterval, PlanTier } from "@/lib/billing/plans";
 import { useTRPC } from "@/trpc/client";
 
-const COMMON_TIMEZONES = [
+const FALLBACK_TIMEZONES = [
   "UTC",
   "Asia/Kolkata",
   "America/New_York",
@@ -27,6 +27,26 @@ const COMMON_TIMEZONES = [
   "Asia/Singapore",
   "Australia/Sydney",
 ] as const;
+
+function getAvailableTimezones(): string[] {
+  try {
+    const intl = Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] };
+    const values = intl.supportedValuesOf?.("timeZone");
+    if (Array.isArray(values) && values.length > 0) {
+      return values.includes("UTC") ? values : ["UTC", ...values];
+    }
+  } catch {
+    // Fallback below
+  }
+  return [...FALLBACK_TIMEZONES];
+}
+
+function formatHourLabel(hour24: number): string {
+  const normalized = ((Math.floor(hour24) % 24) + 24) % 24;
+  const period = normalized >= 12 ? "PM" : "AM";
+  const h12 = normalized % 12 === 0 ? 12 : normalized % 12;
+  return `${h12}:00 ${period}`;
+}
 
 interface BillingPanelProps {
   userTimezone: string;
@@ -63,6 +83,8 @@ export function BillingPanel({ userTimezone, userRole }: BillingPanelProps) {
 
   const [deletePhrase, setDeletePhrase] = useState("");
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const timezoneOptions = getAvailableTimezones();
 
   const checkoutMutation = useMutation(
     trpc.billing.createCheckoutSession.mutationOptions({
@@ -175,6 +197,7 @@ export function BillingPanel({ userTimezone, userRole }: BillingPanelProps) {
     day: "numeric",
     year: "numeric",
   });
+  const reminderHourLabel = formatHourLabel(summary.reminderTargetHour);
 
   return (
     <div className="space-y-6">
@@ -214,8 +237,34 @@ export function BillingPanel({ userTimezone, userRole }: BillingPanelProps) {
           ) : null}
         </div>
 
-        {summary.eligibility.reason === "OUTSIDE_PAY_EARLY_WINDOW" &&
-        summary.eligibility.payEarlyOpensAt ? (
+        {summary.eligibility.reason === "DISPUTE_BLOCKED" ? (
+          <p
+            role="alert"
+            className="rounded-[var(--radius-md)] border border-[var(--color-danger)]/35 bg-[var(--color-danger-tint)]/40 px-4 py-3 text-xs font-medium text-[var(--color-danger)]"
+          >
+            New checkouts are paused on this workspace while an open billing dispute is under
+            review. Contact support once the dispute is resolved.
+          </p>
+        ) : summary.eligibility.reason === "USE_BILLING_PORTAL" ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-warning)]/40 bg-[var(--color-warning-tint)]/50 px-4 py-3 text-xs text-[var(--color-ink)]">
+            <span>
+              Your existing subscription payment is on hold. Update your card or UPI mandate in the
+              Billing Portal to resume without creating a duplicate charge.
+            </span>
+            {summary.workspace.dodoCustomerId ? (
+              <Button
+                type="button"
+                size="sm"
+                disabled={portalMutation.isPending}
+                onClick={() => portalMutation.mutate()}
+              >
+                <CreditCard className="h-3.5 w-3.5" />
+                Update payment method
+              </Button>
+            ) : null}
+          </div>
+        ) : summary.eligibility.reason === "OUTSIDE_PAY_EARLY_WINDOW" &&
+          summary.eligibility.payEarlyOpensAt ? (
           <p className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-xs text-[var(--color-ink-secondary)]">
             You still have{" "}
             <strong>{summary.eligibility.remainingFreeDays} free days</strong> remaining. Early
@@ -310,6 +359,19 @@ export function BillingPanel({ userTimezone, userRole }: BillingPanelProps) {
                 !productConfigured ||
                 checkoutMutation.isPending;
 
+              const ctaLabel =
+                summary.eligibility.reason === "DISPUTE_BLOCKED"
+                  ? "Paused during dispute review"
+                  : summary.eligibility.reason === "USE_BILLING_PORTAL"
+                    ? "Use Billing Portal above"
+                    : !summary.eligibility.canCheckout
+                      ? "Available closer to renewal"
+                      : !productConfigured
+                        ? "Checkout unavailable in dev"
+                        : checkoutMutation.isPending
+                          ? "Redirecting..."
+                          : `Select ${plan.name}`;
+
               return (
                 <div
                   key={plan.tier}
@@ -335,7 +397,7 @@ export function BillingPanel({ userTimezone, userRole }: BillingPanelProps) {
                       </span>
                     </div>
                     <ul className="space-y-1.5 text-xs text-[var(--color-ink-secondary)]">
-                      {plan.features.slice(0, 4).map((f) => (
+                      {plan.features.map((f) => (
                         <li key={f} className="flex items-start gap-2">
                           <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-brand)]" />
                           <span>{f}</span>
@@ -353,13 +415,7 @@ export function BillingPanel({ userTimezone, userRole }: BillingPanelProps) {
                       disabled={disabled}
                       onClick={() => handleStartCheckout(plan.tier)}
                     >
-                      {!summary.eligibility.canCheckout
-                        ? "Available closer to renewal"
-                        : !productConfigured
-                          ? "Checkout unavailable in dev"
-                          : checkoutMutation.isPending
-                            ? "Redirecting..."
-                            : `Select ${plan.name}`}
+                      {ctaLabel}
                     </Button>
                   </div>
                 </div>
@@ -376,8 +432,8 @@ export function BillingPanel({ userTimezone, userRole }: BillingPanelProps) {
           <div>
             <h3 className="text-base font-bold tracking-[-0.02em]">Timezone preference</h3>
             <p className="text-xs text-[var(--color-ink-secondary)]">
-              Used to group your analytics days accurately and deliver reminders around 10:00 AM
-              local time.
+              Used to group your analytics days accurately and deliver reminders around{" "}
+              {reminderHourLabel} local time.
             </p>
           </div>
         </div>
@@ -387,14 +443,12 @@ export function BillingPanel({ userTimezone, userRole }: BillingPanelProps) {
             aria-label="Timezone"
             value={effectiveTimezone}
             onChange={(e) => setTimezoneDraft(e.target.value)}
-            className="h-10 rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-3 text-sm text-[var(--color-ink)]"
+            className="h-10 max-w-full rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-3 text-sm text-[var(--color-ink)]"
           >
-            {!COMMON_TIMEZONES.includes(
-              effectiveTimezone as (typeof COMMON_TIMEZONES)[number]
-            ) ? (
+            {!timezoneOptions.includes(effectiveTimezone) ? (
               <option value={effectiveTimezone}>{effectiveTimezone}</option>
             ) : null}
-            {COMMON_TIMEZONES.map((tz) => (
+            {timezoneOptions.map((tz) => (
               <option key={tz} value={tz}>
                 {tz}
               </option>
@@ -461,8 +515,9 @@ export function BillingPanel({ userTimezone, userRole }: BillingPanelProps) {
                 Delete account
               </h3>
               <p className="text-xs leading-relaxed text-[var(--color-ink-secondary)]">
-                Immediately signs out all sessions and takes your pages offline. All records and
-                uploaded media objects are permanently purged after the 30-day recovery window.
+                Immediately signs out all sessions, cancels active billing subscriptions, and takes
+                your pages offline. All records and uploaded media objects are permanently purged
+                after the {summary.accountDeletionGraceDays}-day recovery window.
               </p>
             </div>
           </div>

@@ -1,6 +1,7 @@
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -40,7 +41,8 @@ export function isPrivateFileStorageConfigured(): boolean {
   const env = getEnv();
   return Boolean(
     env.S3_ENDPOINT &&
-      (env.S3_PRIVATE_BUCKET || env.S3_BUCKET) &&
+      env.S3_PRIVATE_BUCKET &&
+      env.S3_PRIVATE_BUCKET !== env.S3_BUCKET &&
       env.S3_ACCESS_KEY_ID &&
       env.S3_SECRET_ACCESS_KEY
   );
@@ -48,11 +50,54 @@ export function isPrivateFileStorageConfigured(): boolean {
 
 export function getPrivateFileBucket(): string {
   const env = getEnv();
-  const bucket = env.S3_PRIVATE_BUCKET || env.S3_BUCKET;
-  if (!bucket) {
-    throw new Error("S3_PRIVATE_BUCKET or S3_BUCKET is not configured.");
+  if (!env.S3_PRIVATE_BUCKET) {
+    throw new Error(
+      "S3_PRIVATE_BUCKET is not configured. Configure a dedicated private R2 bucket separate from public S3_BUCKET."
+    );
   }
-  return bucket;
+  if (env.S3_BUCKET && env.S3_PRIVATE_BUCKET === env.S3_BUCKET) {
+    throw new Error(
+      "S3_PRIVATE_BUCKET must be a separate private bucket and cannot match public S3_BUCKET."
+    );
+  }
+  return env.S3_PRIVATE_BUCKET;
+}
+
+export async function verifyPrivateFileObjectHead(input: {
+  r2Key: string;
+  expectedMime: string;
+  maxBytes?: number;
+  client?: S3Client;
+}): Promise<{ size: number; mime: string }> {
+  const env = getEnv();
+  const bucket = getPrivateFileBucket();
+  const client = input.client ?? getS3Client();
+  const maxBytes = input.maxBytes ?? env.UPLOAD_FILE_MAX_BYTES;
+
+  const head = await client.send(
+    new HeadObjectCommand({
+      Bucket: bucket,
+      Key: input.r2Key,
+    })
+  );
+
+  const actualSize = Number(head.ContentLength ?? 0);
+  if (!Number.isFinite(actualSize) || actualSize <= 0 || actualSize > maxBytes) {
+    throw new Error(`Uploaded private file size (${actualSize} bytes) is outside allowed bounds.`);
+  }
+
+  const actualMime = (head.ContentType ?? "").split(";")[0]?.trim().toLowerCase() || "";
+  const expectedLower = input.expectedMime.trim().toLowerCase();
+  if (actualMime && actualMime !== expectedLower) {
+    throw new Error(
+      `Uploaded file Content-Type "${actualMime}" does not match expected "${expectedLower}".`
+    );
+  }
+
+  return {
+    size: actualSize,
+    mime: expectedLower,
+  };
 }
 
 export function getS3Client(): S3Client {
@@ -274,11 +319,22 @@ export function createR2StorageAdapter(
 
   return {
     async getObjectBuffer(key: string): Promise<Buffer> {
+      const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+      if (head.ContentLength && head.ContentLength > env.UPLOAD_MAX_BYTES) {
+        throw new Error(
+          `Uploaded object exceeds maximum allowed byte size (${env.UPLOAD_MAX_BYTES} bytes).`
+        );
+      }
       const response = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
       if (!response.Body) {
         throw new Error(`Storage object body missing for key: ${key}`);
       }
       const bytes = await response.Body.transformToByteArray();
+      if (bytes.byteLength > env.UPLOAD_MAX_BYTES) {
+        throw new Error(
+          `Uploaded object exceeds maximum allowed byte size (${env.UPLOAD_MAX_BYTES} bytes).`
+        );
+      }
       return Buffer.from(bytes);
     },
     async putObjectBuffer(key: string, body: Buffer, contentType: string): Promise<string> {

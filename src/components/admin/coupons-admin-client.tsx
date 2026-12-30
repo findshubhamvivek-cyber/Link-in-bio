@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   Download,
+  Flag,
   Plus,
   ShieldAlert,
   Ticket,
@@ -22,6 +23,8 @@ interface CouponsAdminClientProps {
   adminEmail: string;
   twoFactorEnabled: boolean;
   defaultDurationDays: number;
+  minDurationDays: number;
+  maxDurationDays: number;
   defaultPrefix: string;
 }
 
@@ -30,6 +33,8 @@ export function CouponsAdminClient({
   adminEmail,
   twoFactorEnabled,
   defaultDurationDays,
+  minDurationDays,
+  maxDurationDays,
   defaultPrefix,
 }: CouponsAdminClientProps) {
   const trpc = useTRPC();
@@ -37,10 +42,11 @@ export function CouponsAdminClient({
 
   const [batchFilter, setBatchFilter] = useState("");
   const [count, setCount] = useState("10");
-  const [batchTag, setBatchTag] = useState("promo-batch-1");
+  const [batchTag, setBatchTag] = useState("");
   const [planGranted, setPlanGranted] = useState<"STARTER" | "PRO">("PRO");
   const [durationDays, setDurationDays] = useState(String(defaultDurationDays));
   const [maxRedemptions, setMaxRedemptions] = useState("1");
+  const [redeemByDate, setRedeemByDate] = useState("");
   const [prefix, setPrefix] = useState(defaultPrefix);
   const [error, setError] = useState<string | null>(null);
   const [lastCsv, setLastCsv] = useState<{ filename: string; csv: string } | null>(null);
@@ -99,12 +105,16 @@ export function CouponsAdminClient({
   function handleGenerate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+    const redeemByIso = redeemByDate
+      ? new Date(`${redeemByDate}T23:59:59.999Z`).toISOString()
+      : null;
     generateMutation.mutate({
       count: Number.parseInt(count, 10) || 1,
       batchTag: batchTag.trim(),
       planGranted,
       durationDays: Number.parseInt(durationDays, 10) || defaultDurationDays,
       maxRedemptions: Number.parseInt(maxRedemptions, 10) || 1,
+      redeemBy: redeemByIso,
       prefix: prefix.trim().toUpperCase() || undefined,
     });
   }
@@ -143,6 +153,12 @@ export function CouponsAdminClient({
                 Coupon Studio
               </Button>
             </Link>
+            <Link href="/admin/abuse">
+              <Button size="sm" variant="secondary">
+                <Flag className="h-4 w-4" />
+                Trust &amp; Safety
+              </Button>
+            </Link>
           </div>
         </div>
       </header>
@@ -176,13 +192,14 @@ export function CouponsAdminClient({
                 </p>
               </div>
 
-              <form onSubmit={handleGenerate} className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <form onSubmit={handleGenerate} className="grid gap-3 sm:grid-cols-3 lg:grid-cols-7">
                 <div className="space-y-1">
                   <label htmlFor="coupon-batch" className="text-xs font-medium text-[var(--color-ink-secondary)]">
                     Batch tag
                   </label>
                   <Input
                     id="coupon-batch"
+                    placeholder="e.g. launch-wave-1"
                     value={batchTag}
                     onChange={(e) => setBatchTag(e.target.value)}
                     required
@@ -235,8 +252,8 @@ export function CouponsAdminClient({
                   <Input
                     id="coupon-days"
                     type="number"
-                    min={7}
-                    max={365}
+                    min={minDurationDays}
+                    max={maxDurationDays}
                     value={durationDays}
                     onChange={(e) => setDurationDays(e.target.value)}
                     required
@@ -256,8 +273,19 @@ export function CouponsAdminClient({
                     required
                   />
                 </div>
+                <div className="space-y-1">
+                  <label htmlFor="coupon-redeem-by" className="text-xs font-medium text-[var(--color-ink-secondary)]">
+                    Redeem by (optional)
+                  </label>
+                  <Input
+                    id="coupon-redeem-by"
+                    type="date"
+                    value={redeemByDate}
+                    onChange={(e) => setRedeemByDate(e.target.value)}
+                  />
+                </div>
 
-                <div className="sm:col-span-3 lg:col-span-6 flex flex-wrap items-center gap-3 pt-1">
+                <div className="sm:col-span-3 lg:col-span-7 flex flex-wrap items-center gap-3 pt-1">
                   <Button type="submit" disabled={generateMutation.isPending}>
                     <Plus className="h-4 w-4" />
                     {generateMutation.isPending ? "Generating..." : "Generate batch"}
@@ -324,6 +352,7 @@ export function CouponsAdminClient({
                         <th className="py-2.5 pr-4 font-semibold">Batch</th>
                         <th className="py-2.5 pr-4 font-semibold">Grant</th>
                         <th className="py-2.5 pr-4 font-semibold">Redemptions</th>
+                        <th className="py-2.5 pr-4 font-semibold">Redeem by</th>
                         <th className="py-2.5 pr-4 font-semibold">Status</th>
                         <th className="py-2.5 font-semibold text-right">Action</th>
                       </tr>
@@ -357,6 +386,9 @@ export function CouponsAdminClient({
                           </td>
                           <td className="py-3 pr-4 font-mono text-xs">
                             {row.redeemedCount}/{row.maxRedemptions}
+                          </td>
+                          <td className="py-3 pr-4 text-xs text-[var(--color-ink-secondary)]">
+                            {row.redeemBy ? new Date(row.redeemBy).toLocaleDateString() : "No expiry"}
                           </td>
                           <td className="py-3 pr-4">
                             <PillBadge

@@ -2,8 +2,8 @@ import { and, eq, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
-import { blocks, profiles, uploads, workspaces } from "@/db/schema";
-import { isBlockWithinScheduleWindow } from "@/lib/scheduling/schedule-purge";
+import { blocks, profiles, uploads, users, workspaces } from "@/db/schema";
+import { isBlockContainerPubliclyVisible } from "@/lib/blocks/public-access";
 import {
   createPresignedPrivateFileGetUrl,
   isPrivateFileStorageConfigured,
@@ -66,10 +66,12 @@ export async function handlePublicFileDownload(
       profile: profiles,
       workspace: workspaces,
       upload: uploads,
+      ownerDeletedAt: users.deletedAt,
     })
     .from(blocks)
     .innerJoin(profiles, eq(profiles.id, blocks.profileId))
     .innerJoin(workspaces, eq(workspaces.id, profiles.workspaceId))
+    .innerJoin(users, eq(users.id, workspaces.ownerId))
     .innerJoin(uploads, eq(uploads.id, blocks.fileUploadId))
     .where(
       and(
@@ -85,10 +87,11 @@ export async function handlePublicFileDownload(
 
   if (
     !record ||
+    record.ownerDeletedAt ||
     record.profile.isSuspended ||
     record.workspace.subscriptionStatus === "PROSPECT" ||
     !isWorkspaceFullAccess(record.workspace, now) ||
-    !isBlockWithinScheduleWindow(record.block, now)
+    !(await isBlockContainerPubliclyVisible(db, record.block, now))
   ) {
     return NextResponse.json(
       { error: "Download is currently unavailable." },

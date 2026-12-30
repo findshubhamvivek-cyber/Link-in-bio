@@ -14,6 +14,7 @@ import type {
 export type StudioTab =
   | "content"
   | "appearance"
+  | "ai"
   | "analytics"
   | "tools"
   | "settings"

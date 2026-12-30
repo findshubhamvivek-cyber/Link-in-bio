@@ -3,23 +3,63 @@
 import { useMutation } from "@tanstack/react-query";
 import { CheckCircle2, Flag } from "lucide-react";
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button, Card, Input, TextArea } from "@/components/ui/primitives";
 import { useTRPC } from "@/trpc/client";
 
 interface ReportAbuseFormProps {
   appName: string;
   initialSlug: string;
+  turnstileSiteKey?: string;
+  turnstileScriptUrl?: string;
 }
 
-export function ReportAbuseForm({ appName, initialSlug }: ReportAbuseFormProps) {
+export function ReportAbuseForm({
+  appName,
+  initialSlug,
+  turnstileSiteKey = "",
+  turnstileScriptUrl = "",
+}: ReportAbuseFormProps) {
   const trpc = useTRPC();
   const [slug, setSlug] = useState(initialSlug);
   const [reason, setReason] = useState<
     "phishing_or_malware" | "impersonation" | "spam_or_scam" | "illegal_content" | "other"
   >("phishing_or_malware");
   const [details, setDetails] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState("");
   const [submittedId, setSubmittedId] = useState<string | null>(null);
+  const turnstileRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!turnstileSiteKey || !turnstileScriptUrl || !turnstileRef.current) return;
+
+    let widgetId: string | undefined;
+    const mountWidget = () => {
+      if (window.turnstile && turnstileRef.current) {
+        widgetId = window.turnstile.render(turnstileRef.current, {
+          sitekey: turnstileSiteKey,
+          callback: (token: string) => setTurnstileToken(token),
+        });
+      }
+    };
+
+    if (window.turnstile) {
+      mountWidget();
+    } else {
+      const script = document.createElement("script");
+      script.src = turnstileScriptUrl;
+      script.async = true;
+      script.defer = true;
+      script.onload = mountWidget;
+      document.head.appendChild(script);
+    }
+
+    return () => {
+      if (widgetId && window.turnstile?.remove) {
+        window.turnstile.remove(widgetId);
+      }
+    };
+  }, [turnstileSiteKey, turnstileScriptUrl]);
 
   const submitMutation = useMutation(
     trpc.report.submit.mutationOptions({
@@ -35,6 +75,7 @@ export function ReportAbuseForm({ appName, initialSlug }: ReportAbuseFormProps) 
       slug: slug.trim().replace(/^@/, ""),
       reason,
       details: details.trim(),
+      turnstileToken: turnstileToken || undefined,
     });
   }
 
@@ -114,6 +155,8 @@ export function ReportAbuseForm({ appName, initialSlug }: ReportAbuseFormProps) 
                 onChange={(e) => setDetails(e.target.value)}
               />
             </div>
+
+            {turnstileSiteKey ? <div ref={turnstileRef} className="pt-1" /> : null}
 
             {submitMutation.error ? (
               <p

@@ -1,4 +1,6 @@
+import { getEnv } from "@/config/env";
 import { ingestAnalyticsBeacon } from "@/lib/analytics/beacon";
+import { readBoundedTextBody } from "@/lib/blocks/public-access";
 
 const NO_CONTENT_HEADERS = {
   "Cache-Control": "no-store, max-age=0",
@@ -10,9 +12,10 @@ const NO_CONTENT_HEADERS = {
  */
 export async function POST(request: Request): Promise<Response> {
   try {
-    const text = await request.text();
-    if (text && text.length <= 2048) {
-      const payload: unknown = JSON.parse(text);
+    const env = getEnv();
+    const bodyRead = await readBoundedTextBody(request, env.ANALYTICS_BEACON_MAX_BYTES);
+    if (bodyRead.ok && bodyRead.text) {
+      const payload: unknown = JSON.parse(bodyRead.text);
       await ingestAnalyticsBeacon({
         rawPayload: payload,
         headers: request.headers,

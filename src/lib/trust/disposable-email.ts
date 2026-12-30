@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { inArray } from "drizzle-orm";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
 import { disposableEmailDomains } from "@/db/schema";
@@ -10,7 +10,22 @@ export function extractEmailDomain(email: string): string | null {
   if (atIndex <= 0 || atIndex === trimmed.length - 1) {
     return null;
   }
-  return trimmed.slice(atIndex + 1);
+  const domain = trimmed.slice(atIndex + 1).replace(/\.+$/, "");
+  return domain.length > 0 ? domain : null;
+}
+
+/**
+ * Expands a domain into itself plus all parent domains (min 2 labels)
+ * so subdomains like `sub.mailinator.com` match `mailinator.com`.
+ */
+export function buildDomainSuffixCandidates(domain: string): string[] {
+  const labels = domain.split(".").filter(Boolean);
+  if (labels.length <= 1) return labels;
+  const candidates: string[] = [];
+  for (let i = 0; i <= labels.length - 2; i++) {
+    candidates.push(labels.slice(i).join("."));
+  }
+  return candidates;
 }
 
 export async function isDisposableEmail(
@@ -31,10 +46,11 @@ export async function isDisposableEmail(
     // Cache Redis is disposable; fall through to Postgres
   }
 
+  const candidates = buildDomainSuffixCandidates(domain);
   const [match] = await db
     .select({ domain: disposableEmailDomains.domain })
     .from(disposableEmailDomains)
-    .where(eq(disposableEmailDomains.domain, domain))
+    .where(inArray(disposableEmailDomains.domain, candidates))
     .limit(1);
 
   const blocked = Boolean(match);

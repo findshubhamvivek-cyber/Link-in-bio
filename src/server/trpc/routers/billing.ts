@@ -41,6 +41,8 @@ export const billingRouter = createTRPCRouter({
         profileLimit: ctx.workspace.profileLimit,
       },
       eligibility,
+      reminderTargetHour: env.REMINDER_TARGET_LOCAL_HOUR,
+      accountDeletionGraceDays: env.ACCOUNT_DELETION_GRACE_DAYS,
     };
   }),
 
@@ -58,6 +60,20 @@ export const billingRouter = createTRPCRouter({
       const eligibility = computeBillingEligibility(ctx.workspace, now);
 
       if (!eligibility.canCheckout) {
+        if (eligibility.reason === "DISPUTE_BLOCKED") {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message:
+              "Checkout is locked while a billing dispute is under review. Please contact support to resolve.",
+          });
+        }
+        if (eligibility.reason === "USE_BILLING_PORTAL") {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              "An existing subscription is on hold. Use Manage Subscription to update your payment method rather than starting a second subscription.",
+          });
+        }
         if (eligibility.reason === "ALREADY_ACTIVE") {
           throw new TRPCError({
             code: "BAD_REQUEST",

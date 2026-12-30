@@ -2,6 +2,7 @@ import { toNextJsHandler } from "better-auth/next-js";
 import { NextResponse } from "next/server";
 import { getEnv } from "@/config/env";
 import { getAuth } from "@/lib/auth";
+import { logger } from "@/lib/logger";
 import { extractClientIp } from "@/lib/trust/crypto";
 import { checkRateLimit } from "@/lib/trust/rate-limit";
 import { verifyTurnstileToken } from "@/lib/trust/turnstile";
@@ -42,8 +43,9 @@ async function enforceAuthRateLimit(request: Request): Promise<Response | null> 
   });
 
   if (!limit.allowed) {
+    const message = "Too many authentication requests. Please try again shortly.";
     return NextResponse.json(
-      { error: "Too many authentication requests. Please try again shortly." },
+      { error: message, message },
       {
         status: 429,
         headers: {
@@ -78,8 +80,9 @@ export async function POST(request: Request) {
       remoteIp: clientIp,
     });
     if (!verification.success) {
+      const message = "Bot verification failed.";
       return NextResponse.json(
-        { error: "Bot verification failed.", codes: verification.errorCodes },
+        { error: message, message, codes: verification.errorCodes },
         { status: 403, headers: { "Cache-Control": "private, no-store" } }
       );
     }
@@ -87,6 +90,24 @@ export async function POST(request: Request) {
 
   const { POST: authPost } = getHandlers();
   const response = await authPost(request);
+  if (response.status >= 400 && response.status !== 401) {
+    const cloned = response.clone();
+    const preview = await cloned.text().catch(() => "");
+    logger.warn(
+      {
+        pathname,
+        status: response.status,
+        origin: request.headers.get("origin"),
+        referer: request.headers.get("referer"),
+        host: request.headers.get("host"),
+        xForwardedHost: request.headers.get("x-forwarded-host"),
+        secFetchSite: request.headers.get("sec-fetch-site"),
+        secFetchMode: request.headers.get("sec-fetch-mode"),
+        responsePreview: preview.slice(0, 240),
+      },
+      "Auth POST request rejected"
+    );
+  }
   return withNoStoreHeader(response);
 }
 

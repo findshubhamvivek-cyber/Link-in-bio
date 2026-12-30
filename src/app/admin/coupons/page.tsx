@@ -18,6 +18,8 @@ export default async function AdminCouponsPage() {
       adminEmail={admin.email}
       twoFactorEnabled={admin.twoFactorEnabled}
       defaultDurationDays={env.COUPON_DEFAULT_DURATION_DAYS}
+      minDurationDays={env.COUPON_MIN_DURATION_DAYS}
+      maxDurationDays={env.COUPON_MAX_DURATION_DAYS}
       defaultPrefix={env.COUPON_CODE_PREFIX}
     />
   );

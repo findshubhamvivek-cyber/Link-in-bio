@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, inArray, lt } from "drizzle-orm";
 import type Redis from "ioredis";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
@@ -8,8 +8,14 @@ import { ClaimServiceError, createProspectPage } from "@/lib/growth/claim-servic
 import { importProfileFromUrl, type ImportedProfileDraft } from "@/lib/growth/importer";
 import { logger } from "@/lib/logger";
 import { getCacheRedis } from "@/lib/redis";
+import {
+  decryptSecret,
+  encryptSecret,
+  isTokenEncryptionConfigured,
+} from "@/lib/trust/encryption";
 
 const BULK_CSV_REDIS_PREFIX = "bulk_prospect_csv:";
+const ENCRYPTED_PREFIX = "enc:";
 
 export interface ParsedBulkProspectRow {
   rowNumber: number;
@@ -35,8 +41,8 @@ export interface BulkProspectCsvExportResult {
 }
 
 /**
- * RFC 4180 compliant CSV parser supporting quoted fields, escaped quotes (""),
- * UTF-8 BOM stripping, and CRLF/LF newlines.
+ * RFC 4180 compliant CSV parser supporting field-start quoted fields, escaped quotes (""),
+ * UTF-8 BOM stripping, and CRLF/LF newlines. Mid-field quotes in unquoted cells are preserved literally.
  */
 export function parseCsvRecords(rawCsv: string): string[][] {
   const input = rawCsv.replace(/^\uFEFF/, "");
@@ -61,7 +67,7 @@ export function parseCsvRecords(rawCsv: string): string[][] {
       continue;
     }
 
-    if (ch === '"') {
+    if (ch === '"' && field.length === 0) {
       inQuotes = true;
     } else if (ch === ",") {
       row.push(field);
@@ -153,6 +159,59 @@ function buildBulkExportCsvKey(batchId: string): string {
   return `${BULK_CSV_REDIS_PREFIX}${batchId}`;
 }
 
+function encodeExportPayload(csv: string): string {
+  if (isTokenEncryptionConfigured()) {
+    return `${ENCRYPTED_PREFIX}${encryptSecret(csv)}`;
+  }
+  return csv;
+}
+
+function decodeExportPayload(stored: string): string | null {
+  if (stored.startsWith(ENCRYPTED_PREFIX)) {
+    try {
+      return decryptSecret(stored.slice(ENCRYPTED_PREFIX.length));
+    } catch (error) {
+      logger.warn({ err: error }, "Could not decrypt ephemeral bulk prospect CSV payload");
+      return null;
+    }
+  }
+  return stored;
+}
+
+/**
+ * Recovers zombie `PROCESSING` batches abandoned by an abrupt worker crash/restart
+ * after `BULK_PROSPECT_STALE_MINUTES` of inactivity.
+ */
+export async function recoverStaleBulkImportBatches(
+  db: Database = getDb(),
+  now: Date = new Date()
+): Promise<number> {
+  const env = getEnv();
+  const staleCutoff = new Date(now.getTime() - env.BULK_PROSPECT_STALE_MINUTES * 60_000);
+  const recovered = await db
+    .update(prospectImportBatches)
+    .set({
+      status: "FAILED",
+      completedAt: now,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(prospectImportBatches.status, "PROCESSING"),
+        lt(prospectImportBatches.updatedAt, staleCutoff)
+      )
+    )
+    .returning({ id: prospectImportBatches.id });
+
+  if (recovered.length > 0) {
+    logger.warn(
+      { recoveredCount: recovered.length, batchIds: recovered.map((r) => r.id) },
+      "Marked stale PROCESSING bulk prospect import batches as FAILED"
+    );
+  }
+  return recovered.length;
+}
+
 export async function getBulkImportExportCsv(
   batchId: string,
   options: { cacheRedis?: Redis; batchTag?: string } = {}
@@ -165,7 +224,16 @@ export async function getBulkImportExportCsv(
     .replace(/^-+|-+$/g, "");
   const filename = `prospects-${safeTag || "batch"}.csv`;
 
-  const [csv, ttl] = await Promise.all([redis.get(key), redis.ttl(key)]);
+  const [stored, ttl] = await Promise.all([redis.get(key), redis.ttl(key)]);
+  if (!stored) {
+    return {
+      available: false,
+      filename,
+      csv: null,
+    };
+  }
+
+  const csv = decodeExportPayload(stored);
   if (!csv) {
     return {
       available: false,
@@ -183,7 +251,35 @@ export async function getBulkImportExportCsv(
 }
 
 /**
+ * Checks whether ephemeral DM CSVs are still present in `redis-cache` for a list of batch IDs.
+ */
+export async function getBulkImportCsvAvailabilityMap(
+  batchIds: string[],
+  options: { cacheRedis?: Redis } = {}
+): Promise<Map<string, boolean>> {
+  const result = new Map<string, boolean>();
+  if (batchIds.length === 0) return result;
+  const redis = options.cacheRedis ?? getCacheRedis();
+  try {
+    const pipeline = redis.pipeline();
+    for (const id of batchIds) {
+      pipeline.exists(buildBulkExportCsvKey(id));
+    }
+    const replies = await pipeline.exec();
+    batchIds.forEach((id, idx) => {
+      const reply = replies?.[idx];
+      result.set(id, Boolean(reply && !reply[0] && Number(reply[1]) > 0));
+    });
+  } catch (error) {
+    logger.warn({ err: error }, "Failed to check bulk prospect CSV Redis availability");
+    for (const id of batchIds) result.set(id, false);
+  }
+  return result;
+}
+
+/**
  * Creates a queued `prospect_import_batches` record from validated CSV rows.
+ * Enforces byte size cap, grantDays bounds, stale batch recovery, and concurrent batch cap.
  * Raw claim tokens are NEVER persisted in PostgreSQL.
  */
 export async function createBulkProspectImportBatch(input: {
@@ -196,9 +292,33 @@ export async function createBulkProspectImportBatch(input: {
 }) {
   const env = getEnv();
   const db = input.db ?? getDb();
-  const rows = parseBulkProspectCsv(input.csvText, { maxRows: env.BULK_PROSPECT_MAX_ROWS });
+
+  if (Buffer.byteLength(input.csvText, "utf8") > env.BULK_PROSPECT_MAX_CSV_BYTES) {
+    throw new Error(
+      `CSV payload exceeds the ${Math.round(env.BULK_PROSPECT_MAX_CSV_BYTES / 1024)} KB maximum size.`
+    );
+  }
 
   const grantDays = input.grantDays ?? env.PROSPECT_DEFAULT_GRANT_DAYS;
+  if (grantDays < env.PROSPECT_MIN_GRANT_DAYS || grantDays > env.PROSPECT_MAX_GRANT_DAYS) {
+    throw new Error(
+      `Grant duration must be between ${env.PROSPECT_MIN_GRANT_DAYS} and ${env.PROSPECT_MAX_GRANT_DAYS} days.`
+    );
+  }
+
+  await recoverStaleBulkImportBatches(db);
+  const [activeRow] = await db
+    .select({ total: count() })
+    .from(prospectImportBatches)
+    .where(inArray(prospectImportBatches.status, ["QUEUED", "PROCESSING"]));
+
+  if (Number(activeRow?.total ?? 0) >= env.BULK_PROSPECT_MAX_ACTIVE_BATCHES) {
+    throw new Error(
+      `Too many bulk imports are currently running (limit ${env.BULK_PROSPECT_MAX_ACTIVE_BATCHES}). Wait for an active batch to finish.`
+    );
+  }
+
+  const rows = parseBulkProspectCsv(input.csvText, { maxRows: env.BULK_PROSPECT_MAX_ROWS });
   const cleanTag = input.batchTag.trim() || "bulk";
 
   const [batch] = await db
@@ -219,8 +339,8 @@ export async function createBulkProspectImportBatch(input: {
 
 /**
  * Worker handler processing a bulk CSV prospect import batch sequentially.
- * Stores safe per-row outcomes in Postgres (`rows_report`) and puts one-time DM-ready
- * URLs (`preview_url`, `claim_url`, `remove_url`) exclusively in ephemeral `redis-cache`.
+ * Stores safe per-row outcomes in Postgres (`rows_report`) and puts AES-256-GCM encrypted
+ * one-time DM-ready URLs (`preview_url`, `claim_url`, `remove_url`) in ephemeral `redis-cache`.
  */
 export async function processBulkProspectImportBatch(
   payload: BulkProspectImportJobPayload,
@@ -245,7 +365,7 @@ export async function processBulkProspectImportBatch(
 
   const [batch] = await db
     .update(prospectImportBatches)
-    .set({ status: "PROCESSING" })
+    .set({ status: "PROCESSING", updatedAt: now })
     .where(
       and(
         eq(prospectImportBatches.id, payload.batchId),
@@ -283,13 +403,25 @@ export async function processBulkProspectImportBatch(
   const csvLines: string[] = [
     ["row_number", "slug", "status", "reason", "preview_url", "claim_url", "remove_url"].join(","),
   ];
+  const seenSlugs = new Set<string>();
 
   let createdCount = 0;
   let skippedCount = 0;
   let failedCount = 0;
 
   try {
+    let processedRows = 0;
     for (const row of payload.rows) {
+      processedRows += 1;
+      if (processedRows % 10 === 0) {
+        // Heartbeat updatedAt so long healthy imports are never misclassified as stale
+        await db
+          .update(prospectImportBatches)
+          .set({ updatedAt: new Date() })
+          .where(eq(prospectImportBatches.id, batch.id))
+          .catch(() => undefined);
+      }
+
       if (!row.slug) {
         failedCount += 1;
         const reason = "Missing slug";
@@ -305,6 +437,32 @@ export async function processBulkProspectImportBatch(
         );
         continue;
       }
+
+      const normalizedRowSlug = row.slug.trim().toLowerCase();
+      if (seenSlugs.has(normalizedRowSlug)) {
+        skippedCount += 1;
+        const reason = "Duplicate slug within CSV batch";
+        safeReport.push({
+          rowNumber: row.rowNumber,
+          slug: normalizedRowSlug,
+          sourceUrl: row.sourceUrl,
+          status: "SKIPPED",
+          reason,
+        });
+        csvLines.push(
+          [
+            row.rowNumber,
+            escapeFormulaSafeCsvCell(normalizedRowSlug),
+            "SKIPPED",
+            escapeFormulaSafeCsvCell(reason),
+            "",
+            "",
+            "",
+          ].join(",")
+        );
+        continue;
+      }
+      seenSlugs.add(normalizedRowSlug);
 
       let imported: ImportedProfileDraft | null = null;
       if (row.sourceUrl) {
@@ -434,7 +592,7 @@ export async function processBulkProspectImportBatch(
     try {
       await cacheRedis.set(
         buildBulkExportCsvKey(batch.id),
-        csvOutput,
+        encodeExportPayload(csvOutput),
         "EX",
         env.BULK_PROSPECT_EXPORT_TTL_SECONDS
       );
@@ -446,6 +604,7 @@ export async function processBulkProspectImportBatch(
       );
     }
 
+    const finishedAt = new Date();
     await db
       .update(prospectImportBatches)
       .set({
@@ -454,7 +613,8 @@ export async function processBulkProspectImportBatch(
         skippedCount,
         failedCount,
         rowsReport: safeReport,
-        completedAt: new Date(),
+        completedAt: finishedAt,
+        updatedAt: finishedAt,
       })
       .where(eq(prospectImportBatches.id, batch.id));
 
@@ -471,6 +631,7 @@ export async function processBulkProspectImportBatch(
       csvAvailable,
     };
   } catch (error) {
+    const failedAt = new Date();
     await db
       .update(prospectImportBatches)
       .set({
@@ -479,7 +640,8 @@ export async function processBulkProspectImportBatch(
         skippedCount,
         failedCount,
         rowsReport: safeReport,
-        completedAt: new Date(),
+        completedAt: failedAt,
+        updatedAt: failedAt,
       })
       .where(eq(prospectImportBatches.id, batch.id));
     throw error;
@@ -491,6 +653,7 @@ export async function listBulkImportBatches(
 ) {
   const db = options.db ?? getDb();
   const limit = options.limit ?? 20;
+  await recoverStaleBulkImportBatches(db);
   return db
     .select()
     .from(prospectImportBatches)

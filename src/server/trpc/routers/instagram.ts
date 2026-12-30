@@ -1,12 +1,14 @@
 import { TRPCError } from "@trpc/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
+import { getEnv } from "@/config/env";
 import { instagramConnections, profiles } from "@/db/schema";
 import {
   createInstagramOAuthAuthorizeUrl,
   isInstagramOAuthConfigured,
   syncInstagramProfile,
 } from "@/lib/integrations/instagram";
+import { pruneInstagramMirroredUploads } from "@/lib/storage/cleanup";
 import { isTokenEncryptionConfigured } from "@/lib/trust/encryption";
 import { isFeatureEnabled } from "@/lib/trust/feature-flags";
 import { createTRPCRouter, protectedProcedure } from "../init";
@@ -51,6 +53,7 @@ export const instagramRouter = createTRPCRouter({
         featureEnabled,
         oauthConfigured: isInstagramOAuthConfigured(),
         encryptionConfigured: isTokenEncryptionConfigured(),
+        syncIntervalSeconds: getEnv().INSTAGRAM_SYNC_INTERVAL_SECONDS,
         connection: connRows[0] ?? null,
       };
     }),
@@ -187,6 +190,13 @@ export const instagramRouter = createTRPCRouter({
       if (!deleted) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Instagram connection not found." });
       }
+
+      await pruneInstagramMirroredUploads({
+        db: ctx.db,
+        workspaceId: ctx.workspace.id,
+        profileId: input.profileId,
+        keepR2Keys: [],
+      }).catch(() => undefined);
 
       return { disconnected: true };
     }),

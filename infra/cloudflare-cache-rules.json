@@ -5,10 +5,14 @@
     "Disable Rocket Loader and Auto Minify HTML in Cloudflare Speed -> Optimization",
     "Point zone traffic to origin exclusively through Cloudflare Tunnel"
   ],
+  "variables": {
+    "APP_HOST": "Replace with your configured APP_HOST (e.g. app.linklease.co)",
+    "PUBLIC_HOST": "Replace with your configured PUBLIC_HOST (e.g. linklease.co)"
+  },
   "rules": [
     {
-      "name": "Bypass app subdomain and private routes",
-      "expression": "(http.host eq \"app.linklease.co\") or starts_with(http.request.uri.path, \"/api/\") or starts_with(http.request.uri.path, \"/dashboard\") or starts_with(http.request.uri.path, \"/login\") or starts_with(http.request.uri.path, \"/signup\") or starts_with(http.request.uri.path, \"/admin\") or starts_with(http.request.uri.path, \"/claim\") or starts_with(http.request.uri.path, \"/p/\") or starts_with(http.request.uri.path, \"/support\")",
+      "name": "Bypass app subdomain, private routes, redirects, and beacons",
+      "expression": "(http.host eq \"app.linklease.co\") or starts_with(http.request.uri.path, \"/api/\") or starts_with(http.request.uri.path, \"/dashboard\") or starts_with(http.request.uri.path, \"/login\") or starts_with(http.request.uri.path, \"/signup\") or starts_with(http.request.uri.path, \"/admin\") or starts_with(http.request.uri.path, \"/claim\") or starts_with(http.request.uri.path, \"/p/\") or starts_with(http.request.uri.path, \"/support\") or starts_with(http.request.uri.path, \"/pricing\") or starts_with(http.request.uri.path, \"/privacy\") or starts_with(http.request.uri.path, \"/terms\") or starts_with(http.request.uri.path, \"/s/\") or starts_with(http.request.uri.path, \"/q/\") or (http.request.uri.path eq \"/_e\") or (http.request.uri.path eq \"/robots.txt\") or (http.request.uri.path eq \"/sitemap.xml\")",
       "action": "set_cache_settings",
       "action_parameters": {
         "cache": false

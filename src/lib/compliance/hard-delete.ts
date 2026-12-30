@@ -2,9 +2,13 @@ import { and, asc, eq, inArray, isNotNull, lte, ne } from "drizzle-orm";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
 import {
+  aiEditSessions,
+  aiUsageLedger,
   analyticsHourlyRollups,
+  apiKeys,
   blocks,
   customDomains,
+  espConnections,
   formSubmissions,
   instagramConnections,
   profiles,
@@ -17,6 +21,7 @@ import {
   users,
   workspaces,
 } from "@/db/schema";
+import { cancelDodoSubscription } from "@/lib/billing/dodo";
 import { markWorkspaceProfilesDirty } from "@/lib/billing/plans";
 import { markDomainDirty } from "@/lib/cache/purge-batcher";
 import {
@@ -25,9 +30,11 @@ import {
 } from "@/lib/domains/cloudflare-saas";
 import { escapeFormulaSafeCsvCell } from "@/lib/forms/csv";
 import { logger } from "@/lib/logger";
+import { removeBlockSchedulePurgeJobs } from "@/lib/scheduling/schedule-purge";
 import { sanitizeGateForClient, type PublicGateSummary } from "@/lib/schemas/bio";
 import {
   createR2StorageAdapter,
+  getPrivateFileBucket,
   isPrivateFileStorageConfigured,
   isStorageConfigured,
   type ObjectStorageAdapter,
@@ -137,6 +144,52 @@ export interface ExportedAccountBundle {
     igUsername: string;
     autoSyncEnabled: boolean;
     lastSyncedAt: string | null;
+    createdAt: string;
+  }>;
+  apiKeys: Array<{
+    id: string;
+    name: string;
+    keyPrefix: string;
+    scopes: string[];
+    lastUsedAt: string | null;
+    expiresAt: string | null;
+    revokedAt: string | null;
+    createdAt: string;
+  }>;
+  espConnections: Array<{
+    id: string;
+    profileId: string | null;
+    provider: string;
+    label: string;
+    isEnabled: boolean;
+    config: unknown;
+    syncFormSubmissions: boolean;
+    syncLeadGates: boolean;
+    lastSyncedAt: string | null;
+    createdAt: string;
+  }>;
+  aiEditSessions: Array<{
+    id: string;
+    profileId: string;
+    prompt: string;
+    status: string;
+    summary: string;
+    model: string;
+    promptTokens: number;
+    completionTokens: number;
+    appliedAt: string | null;
+    undoneAt: string | null;
+    createdAt: string;
+  }>;
+  aiUsage: Array<{
+    id: string;
+    profileId: string | null;
+    feature: string;
+    model: string;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    periodKey: string;
     createdAt: string;
   }>;
   uploads: Array<{
@@ -268,6 +321,80 @@ export async function exportUserAccountData(
         .from(instagramConnections)
         .where(eq(instagramConnections.workspaceId, workspaceRow.id))
         .orderBy(asc(instagramConnections.createdAt))
+    : [];
+
+  const apiKeyRows = workspaceRow
+    ? await db
+        .select({
+          id: apiKeys.id,
+          name: apiKeys.name,
+          keyPrefix: apiKeys.keyPrefix,
+          scopes: apiKeys.scopes,
+          lastUsedAt: apiKeys.lastUsedAt,
+          expiresAt: apiKeys.expiresAt,
+          revokedAt: apiKeys.revokedAt,
+          createdAt: apiKeys.createdAt,
+        })
+        .from(apiKeys)
+        .where(eq(apiKeys.workspaceId, workspaceRow.id))
+        .orderBy(asc(apiKeys.createdAt))
+    : [];
+
+  const espConnectionRows = workspaceRow
+    ? await db
+        .select({
+          id: espConnections.id,
+          profileId: espConnections.profileId,
+          provider: espConnections.provider,
+          label: espConnections.label,
+          isEnabled: espConnections.isEnabled,
+          config: espConnections.config,
+          syncFormSubmissions: espConnections.syncFormSubmissions,
+          syncLeadGates: espConnections.syncLeadGates,
+          lastSyncedAt: espConnections.lastSyncedAt,
+          createdAt: espConnections.createdAt,
+        })
+        .from(espConnections)
+        .where(eq(espConnections.workspaceId, workspaceRow.id))
+        .orderBy(asc(espConnections.createdAt))
+    : [];
+
+  const aiEditSessionRows = workspaceRow
+    ? await db
+        .select({
+          id: aiEditSessions.id,
+          profileId: aiEditSessions.profileId,
+          prompt: aiEditSessions.prompt,
+          status: aiEditSessions.status,
+          summary: aiEditSessions.summary,
+          model: aiEditSessions.model,
+          promptTokens: aiEditSessions.promptTokens,
+          completionTokens: aiEditSessions.completionTokens,
+          appliedAt: aiEditSessions.appliedAt,
+          undoneAt: aiEditSessions.undoneAt,
+          createdAt: aiEditSessions.createdAt,
+        })
+        .from(aiEditSessions)
+        .where(eq(aiEditSessions.workspaceId, workspaceRow.id))
+        .orderBy(asc(aiEditSessions.createdAt))
+    : [];
+
+  const aiUsageRows = workspaceRow
+    ? await db
+        .select({
+          id: aiUsageLedger.id,
+          profileId: aiUsageLedger.profileId,
+          feature: aiUsageLedger.feature,
+          model: aiUsageLedger.model,
+          promptTokens: aiUsageLedger.promptTokens,
+          completionTokens: aiUsageLedger.completionTokens,
+          totalTokens: aiUsageLedger.totalTokens,
+          periodKey: aiUsageLedger.periodKey,
+          createdAt: aiUsageLedger.createdAt,
+        })
+        .from(aiUsageLedger)
+        .where(eq(aiUsageLedger.workspaceId, workspaceRow.id))
+        .orderBy(asc(aiUsageLedger.createdAt))
     : [];
 
   const uploadRows = workspaceRow
@@ -411,6 +538,52 @@ export async function exportUserAccountData(
       lastSyncedAt: ig.lastSyncedAt ? ig.lastSyncedAt.toISOString() : null,
       createdAt: ig.createdAt.toISOString(),
     })),
+    apiKeys: apiKeyRows.map((k) => ({
+      id: k.id,
+      name: k.name,
+      keyPrefix: k.keyPrefix,
+      scopes: k.scopes,
+      lastUsedAt: k.lastUsedAt ? k.lastUsedAt.toISOString() : null,
+      expiresAt: k.expiresAt ? k.expiresAt.toISOString() : null,
+      revokedAt: k.revokedAt ? k.revokedAt.toISOString() : null,
+      createdAt: k.createdAt.toISOString(),
+    })),
+    espConnections: espConnectionRows.map((esp) => ({
+      id: esp.id,
+      profileId: esp.profileId,
+      provider: esp.provider,
+      label: esp.label,
+      isEnabled: esp.isEnabled,
+      config: esp.config,
+      syncFormSubmissions: esp.syncFormSubmissions,
+      syncLeadGates: esp.syncLeadGates,
+      lastSyncedAt: esp.lastSyncedAt ? esp.lastSyncedAt.toISOString() : null,
+      createdAt: esp.createdAt.toISOString(),
+    })),
+    aiEditSessions: aiEditSessionRows.map((sess) => ({
+      id: sess.id,
+      profileId: sess.profileId,
+      prompt: sess.prompt,
+      status: sess.status,
+      summary: sess.summary,
+      model: sess.model,
+      promptTokens: sess.promptTokens,
+      completionTokens: sess.completionTokens,
+      appliedAt: sess.appliedAt ? sess.appliedAt.toISOString() : null,
+      undoneAt: sess.undoneAt ? sess.undoneAt.toISOString() : null,
+      createdAt: sess.createdAt.toISOString(),
+    })),
+    aiUsage: aiUsageRows.map((u) => ({
+      id: u.id,
+      profileId: u.profileId,
+      feature: u.feature,
+      model: u.model,
+      promptTokens: u.promptTokens,
+      completionTokens: u.completionTokens,
+      totalTokens: u.totalTokens,
+      periodKey: u.periodKey,
+      createdAt: u.createdAt.toISOString(),
+    })),
     uploads: uploadRows.map((u) => ({
       id: u.id,
       publicUrl: u.publicUrl,
@@ -483,14 +656,18 @@ export async function exportUserAccountData(
 
 /**
  * Initiates a 30-day soft deletion (DPDP 2023 / GDPR):
- * - Marks users.deletedAt = now
- * - Revokes all active sessions immediately
- * - Takes owned profiles offline and purges edge cache tags
+ * - Best-effort cancels any active Dodo Payments subscription immediately
+ * - Marks users.deletedAt = now and revokes all active sessions
+ * - Marks owned profiles noindex (preserving admin profiles.isSuspended strictly for moderation)
+ * - Purges profile and custom domain edge cache tags
  */
 export async function softDeleteUserAccount(
   db: Database,
   userId: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  options: {
+    cancelSubscription?: (subscriptionId: string) => Promise<unknown>;
+  } = {}
 ): Promise<{ deletedAt: Date; hardDeleteAfter: Date }> {
   const env = getEnv();
   const hardDeleteAfter = new Date(
@@ -498,9 +675,29 @@ export async function softDeleteUserAccount(
   );
 
   const ownedWorkspaces = await db
-    .select({ id: workspaces.id })
+    .select({
+      id: workspaces.id,
+      dodoSubscriptionId: workspaces.dodoSubscriptionId,
+    })
     .from(workspaces)
     .where(eq(workspaces.ownerId, userId));
+
+  const canCancelDodo = Boolean(options.cancelSubscription || env.DODO_API_KEY);
+  const cancelFn =
+    options.cancelSubscription ?? ((subscriptionId: string) => cancelDodoSubscription(subscriptionId));
+
+  if (canCancelDodo) {
+    for (const ws of ownedWorkspaces) {
+      if (ws.dodoSubscriptionId) {
+        await cancelFn(ws.dodoSubscriptionId).catch((err) => {
+          logger.error(
+            { err, userId, workspaceId: ws.id, dodoSubscriptionId: ws.dodoSubscriptionId },
+            "Failed cancelling Dodo subscription during soft-delete; will retry before hard purge"
+          );
+        });
+      }
+    }
+  }
 
   await db.transaction(async (tx) => {
     await tx
@@ -513,29 +710,83 @@ export async function softDeleteUserAccount(
     for (const ws of ownedWorkspaces) {
       await tx
         .update(profiles)
-        .set({ isSuspended: true, isNoindex: true, updatedAt: now })
+        .set({ isNoindex: true, updatedAt: now })
         .where(eq(profiles.workspaceId, ws.id));
     }
   });
 
   for (const ws of ownedWorkspaces) {
     await markWorkspaceProfilesDirty(db, ws.id);
-    const domainRows = await db
-      .select({ id: customDomains.id, hostname: customDomains.hostname })
-      .from(customDomains)
-      .where(eq(customDomains.workspaceId, ws.id));
-    for (const domain of domainRows) {
-      await invalidateCustomDomainCache(domain.hostname).catch(() => undefined);
-      await markDomainDirty({ domainId: domain.id });
-    }
   }
 
   return { deletedAt: now, hardDeleteAfter };
 }
 
 /**
+ * Self-service account recovery within the 30-day soft-delete grace window.
+ * Preserves admin moderation (`profiles.isSuspended`) so abusers cannot clear suspension via delete+restore.
+ */
+export async function restoreSoftDeletedUserAccount(
+  db: Database,
+  userId: string,
+  now: Date = new Date()
+): Promise<{ restoredAt: Date }> {
+  const env = getEnv();
+  const [userRow] = await db
+    .select({
+      id: users.id,
+      emailVerified: users.emailVerified,
+      deletedAt: users.deletedAt,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  if (!userRow) {
+    throw new Error("Account not found.");
+  }
+
+  if (!userRow.deletedAt) {
+    return { restoredAt: now };
+  }
+
+  const graceEndsAt = new Date(
+    userRow.deletedAt.getTime() + env.ACCOUNT_DELETION_GRACE_DAYS * DAY_MS
+  );
+  if (now.getTime() > graceEndsAt.getTime()) {
+    throw new Error("The recovery grace period for this account has expired.");
+  }
+
+  const ownedWorkspaces = await db
+    .select({ id: workspaces.id })
+    .from(workspaces)
+    .where(eq(workspaces.ownerId, userId));
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(users)
+      .set({ deletedAt: null, updatedAt: now })
+      .where(eq(users.id, userId));
+
+    for (const ws of ownedWorkspaces) {
+      await tx
+        .update(profiles)
+        .set({ isNoindex: !userRow.emailVerified, updatedAt: now })
+        .where(and(eq(profiles.workspaceId, ws.id), eq(profiles.isSuspended, false)));
+    }
+  });
+
+  for (const ws of ownedWorkspaces) {
+    await markWorkspaceProfilesDirty(db, ws.id);
+  }
+
+  return { restoredAt: now };
+}
+
+/**
  * Daily worker job: permanently deletes accounts whose soft-delete grace period has elapsed,
- * removing all associated Cloudflare R2 upload objects (public + private) and custom hostnames first.
+ * cancelling any lingering Dodo subscriptions, removing scheduled BullMQ jobs, and deleting
+ * Cloudflare R2 upload objects (public + private) and custom hostnames first.
  */
 export async function purgeExpiredDeletedAccounts(
   options: {
@@ -544,6 +795,7 @@ export async function purgeExpiredDeletedAccounts(
     graceDays?: number;
     storage?: ObjectStorageAdapter | null;
     privateStorage?: ObjectStorageAdapter | null;
+    cancelSubscription?: (subscriptionId: string) => Promise<unknown>;
   } = {}
 ): Promise<{ purgedUsers: number; deletedStorageObjects: number; storageErrors: number }> {
   const env = getEnv();
@@ -562,7 +814,8 @@ export async function purgeExpiredDeletedAccounts(
         ne(users.role, "ADMIN")
       )
     )
-    .limit(100);
+    .orderBy(asc(users.deletedAt))
+    .limit(env.ACCOUNT_HARD_DELETE_BATCH_SIZE);
 
   if (expiredUsers.length === 0) {
     return { purgedUsers: 0, deletedStorageObjects: 0, storageErrors: 0 };
@@ -578,9 +831,13 @@ export async function purgeExpiredDeletedAccounts(
   const privateStorage =
     options.privateStorage !== undefined
       ? options.privateStorage
-      : env.S3_PRIVATE_BUCKET && isPrivateFileStorageConfigured()
-        ? createR2StorageAdapter(undefined, env.S3_PRIVATE_BUCKET)
-        : storage;
+      : isPrivateFileStorageConfigured()
+        ? createR2StorageAdapter(undefined, getPrivateFileBucket())
+        : null;
+
+  const canCancelDodo = Boolean(options.cancelSubscription || env.DODO_API_KEY);
+  const cancelFn =
+    options.cancelSubscription ?? ((subscriptionId: string) => cancelDodoSubscription(subscriptionId));
 
   let purgedUsers = 0;
   let deletedStorageObjects = 0;
@@ -588,13 +845,45 @@ export async function purgeExpiredDeletedAccounts(
 
   for (const u of expiredUsers) {
     const ownedWorkspaces = await db
-      .select({ id: workspaces.id })
+      .select({
+        id: workspaces.id,
+        dodoSubscriptionId: workspaces.dodoSubscriptionId,
+      })
       .from(workspaces)
       .where(eq(workspaces.ownerId, u.id));
 
     const workspaceIds = ownedWorkspaces.map((w) => w.id);
 
+    if (canCancelDodo) {
+      for (const ws of ownedWorkspaces) {
+        if (ws.dodoSubscriptionId) {
+          await cancelFn(ws.dodoSubscriptionId).catch((err) => {
+            logger.warn(
+              { err, userId: u.id, workspaceId: ws.id, dodoSubscriptionId: ws.dodoSubscriptionId },
+              "Failed cancelling Dodo subscription during hard-delete purge"
+            );
+          });
+        }
+      }
+    }
+
     if (workspaceIds.length > 0) {
+      const scheduledBlockRows = await db
+        .select({
+          id: blocks.id,
+          publishAt: blocks.publishAt,
+          unpublishAt: blocks.unpublishAt,
+        })
+        .from(blocks)
+        .innerJoin(profiles, eq(profiles.id, blocks.profileId))
+        .where(inArray(profiles.workspaceId, workspaceIds));
+
+      for (const b of scheduledBlockRows) {
+        if (b.publishAt || b.unpublishAt) {
+          await removeBlockSchedulePurgeJobs(b.id).catch(() => undefined);
+        }
+      }
+
       const domainRows = await db
         .select({
           id: customDomains.id,

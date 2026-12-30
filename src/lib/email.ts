@@ -63,6 +63,7 @@ export async function sendEmail(
     method: "POST",
     headers: requestHeaders,
     body: JSON.stringify(payloadBody),
+    signal: AbortSignal.timeout(env.RESEND_API_TIMEOUT_MS),
   });
 
   if (!response.ok) {

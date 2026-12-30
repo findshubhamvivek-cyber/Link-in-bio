@@ -211,7 +211,7 @@ export function renderReminderEmail(input: {
       subject = `Your ${appName} page is now in Lite mode`;
       headline = `Your page is live in Lite mode`;
       bodyLines = [
-        `Hi ${firstName}, your page is still online at the same link with your top 5 links, avatar, bio, and socials.`,
+        `Hi ${firstName}, your page is still online at the same link with your top ${env.LITE_MAX_LINKS} links, avatar, bio, and socials.`,
         `Nothing has been deleted. Reactivate anytime to restore your custom theme, blocks, embeds, and detailed analytics immediately.`,
       ];
       ctaLabel = "Reactivate full page";
@@ -309,9 +309,12 @@ export function buildInAppEntitlementBanner(
     accessExpiresAt: Date;
     graceEndsAt: Date | null;
     disputeFlaggedAt?: Date | null;
+    dodoSubscriptionId?: string | null;
   },
-  now: Date = new Date()
+  now: Date = new Date(),
+  timezone = "UTC"
 ): InAppEntitlementBanner | null {
+  const env = getEnv();
   const eligibility = computeBillingEligibility(workspace, now);
 
   if (workspace.subscriptionStatus === "LITE") {
@@ -320,9 +323,8 @@ export function buildInAppEntitlementBanner(
       title: workspace.disputeFlaggedAt
         ? "Account paused in Lite mode due to a billing dispute"
         : "Your page is in Lite mode",
-      message:
-        "Your link stays live with your top 5 links, avatar, bio, and socials. Reactivate to edit blocks, restore your custom theme, and unlock full analytics.",
-      ctaLabel: "Reactivate full page",
+      message: `Your link stays live with your top ${env.LITE_MAX_LINKS} links, avatar, bio, and socials. Reactivate to edit blocks, restore your custom theme, and unlock full analytics.`,
+      ctaLabel: workspace.disputeFlaggedAt ? "View billing status" : "Reactivate full page",
       ctaTab: "billing",
     };
   }
@@ -350,13 +352,14 @@ export function buildInAppEntitlementBanner(
   ) {
     const days = eligibility.remainingFreeDays;
     const label = workspace.subscriptionStatus === "PROMO" ? "promo" : "trial";
+    const formattedDate = formatReadableDate(workspace.accessExpiresAt, timezone);
     return {
       tone: days <= 3 ? "warning" : "info",
       title:
         days <= 1
           ? `Less than 1 day left in your ${label}`
           : `${days} days left in your ${label}`,
-      message: `Keep your full page — or it switches to Lite on ${workspace.accessExpiresAt.toISOString().slice(0, 10)}. Subscribing early preserves every remaining free day.`,
+      message: `Keep your full page — or it switches to Lite on ${formattedDate}. Subscribing early preserves every remaining free day.`,
       ctaLabel: "Keep my full page",
       ctaTab: "billing",
     };

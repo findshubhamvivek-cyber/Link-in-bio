@@ -1,16 +1,21 @@
 import { TRPCError } from "@trpc/server";
-import { and, asc, count, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { getEnv } from "@/config/env";
+import type { Database } from "@/db";
 import {
   blocks,
+  customDomains,
   profiles,
   profileTabs,
+  qrCodes,
   slugRedirects,
   templates,
   uploads,
+  workspaces,
 } from "@/db/schema";
-import { markProfileDirty } from "@/lib/cache/purge-batcher";
+import { markDomainDirty, markProfileDirty } from "@/lib/cache/purge-batcher";
+import { invalidateCustomDomainCache } from "@/lib/domains/cloudflare-saas";
 import { getThemePresetById, getThemePresets } from "@/lib/renderer/presets";
 import {
   createDefaultTheme,
@@ -28,23 +33,65 @@ import {
   removeBlockSchedulePurgeJobs,
   syncBlockSchedulePurgeJobs,
 } from "@/lib/scheduling/schedule-purge";
-import { checkSlugAvailability } from "@/lib/trust/slug";
+import {
+  cleanupUnreferencedUploads,
+  pruneInstagramMirroredUploads,
+} from "@/lib/storage/cleanup";
+import { extractVcardTexts, isHttpUrl } from "@/lib/trust/block-urls";
+import {
+  evaluateContentRules,
+  queueProfileForSafetyReview,
+} from "@/lib/trust/content-rules";
+import { isFeatureEnabled } from "@/lib/trust/feature-flags";
+import { checkSlugAvailability, matchesSlugWatchlist } from "@/lib/trust/slug";
+import { isUnsafeVerdict, scanOutboundUrl } from "@/lib/trust/web-risk";
 import { createTRPCRouter, protectedProcedure } from "../init";
 import { assertWorkspaceFullAccess, isWorkspaceFullAccess } from "./workspace";
 
 const MS_PER_DAY = 86_400_000;
 
 function resolveUploadUrl(
-  upload: { publicUrl: string; variants: Record<string, { publicUrl: string }> } | null,
+  upload:
+    | {
+        publicUrl: string;
+        variants: Record<string, { publicUrl: string }>;
+        status?: string;
+      }
+    | null,
   preferredVariant: "sm" | "md" = "sm"
 ): string | null {
-  if (!upload) return null;
+  if (!upload || upload.status === "FAILED") return null;
   return (
     upload.variants?.[preferredVariant]?.publicUrl ??
     upload.variants?.sm?.publicUrl ??
     upload.publicUrl ??
     null
   );
+}
+
+async function scanProfileUrlsAndContent(
+  db: Database,
+  input: {
+    urls?: Array<string | null | undefined>;
+    texts?: Array<string | null | undefined>;
+  }
+) {
+  const httpUrls = Array.from(
+    new Set((input.urls ?? []).filter((value): value is string => isHttpUrl(value)))
+  );
+  if (httpUrls.length > 0) {
+    const enforceWebRisk = await isFeatureEnabled("web_risk_enforce_block", db);
+    for (const candidateUrl of httpUrls) {
+      const scan = await scanOutboundUrl(candidateUrl, { db });
+      if (enforceWebRisk && isUnsafeVerdict(scan.verdict)) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `This URL was flagged as unsafe (${scan.verdict}) and cannot be saved.`,
+        });
+      }
+    }
+  }
+  return evaluateContentRules({ urls: httpUrls, texts: input.texts });
 }
 
 export const profileRouter = createTRPCRouter({
@@ -139,6 +186,7 @@ export const profileRouter = createTRPCRouter({
           .from(uploads)
           .where(inArray(uploads.id, allUploadIds));
         for (const item of uploadRows) {
+          if (item.status === "FAILED") continue;
           if (item.isPrivate) {
             fileMetaById.set(item.id, {
               filename: item.originalFilename ?? "download",
@@ -205,40 +253,78 @@ export const profileRouter = createTRPCRouter({
         "Your workspace is in Lite mode. Reactivate your plan to create new profiles."
       );
 
-      const [countRow] = await ctx.db
-        .select({ total: count() })
-        .from(profiles)
-        .where(eq(profiles.workspaceId, ctx.workspace.id));
-
-      if (Number(countRow?.total ?? 0) >= ctx.workspace.profileLimit) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: `Your plan allows up to ${ctx.workspace.profileLimit} profile(s). Upgrade to add more.`,
-        });
-      }
-
-      const availability = await checkSlugAvailability(input.slug, { db: ctx.db });
-      if (!availability.valid) {
-        throw new TRPCError({
-          code: availability.code === "TAKEN" ? "CONFLICT" : "BAD_REQUEST",
-          message: availability.message,
-        });
-      }
+      const contentEval = await scanProfileUrlsAndContent(ctx.db, {
+        texts: [input.displayName, input.bio],
+      });
 
       const isNoindex =
         ctx.workspace.subscriptionStatus === "PROSPECT" || !ctx.user.emailVerified;
 
-      const [created] = await ctx.db
-        .insert(profiles)
-        .values({
-          workspaceId: ctx.workspace.id,
-          slug: availability.normalized,
-          displayName: input.displayName,
-          bio: input.bio,
-          theme: createDefaultTheme(),
-          isNoindex,
-        })
-        .returning();
+      const created = await ctx.db.transaction(async (tx) => {
+        // Lock workspace row so concurrent creates cannot bypass profileLimit
+        const [lockedWorkspace] = await tx
+          .select({ id: workspaces.id, profileLimit: workspaces.profileLimit })
+          .from(workspaces)
+          .where(eq(workspaces.id, ctx.workspace.id))
+          .for("update");
+
+        const [countRow] = await tx
+          .select({ total: count() })
+          .from(profiles)
+          .where(eq(profiles.workspaceId, ctx.workspace.id));
+
+        const limit = lockedWorkspace?.profileLimit ?? ctx.workspace.profileLimit;
+        if (Number(countRow?.total ?? 0) >= limit) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: `Your plan allows up to ${limit} profile(s). Upgrade to add more.`,
+          });
+        }
+
+        const availability = await checkSlugAvailability(input.slug, { db: tx });
+        if (!availability.valid) {
+          throw new TRPCError({
+            code: availability.code === "TAKEN" ? "CONFLICT" : "BAD_REQUEST",
+            message: availability.message,
+          });
+        }
+
+        const [inserted] = await tx
+          .insert(profiles)
+          .values({
+            workspaceId: ctx.workspace.id,
+            slug: availability.normalized,
+            displayName: input.displayName,
+            bio: input.bio,
+            theme: createDefaultTheme(),
+            isNoindex,
+          })
+          .returning();
+
+        return inserted;
+      });
+
+      const watchlistHit = matchesSlugWatchlist(created.slug);
+      if (watchlistHit) {
+        await queueProfileForSafetyReview({
+          profileId: created.id,
+          slug: created.slug,
+          reason: "brand_watchlist_review",
+          details: `Handle "@${created.slug}" matched ${watchlistHit.category} watch-list entry "${watchlistHit.pattern}".`,
+          db: ctx.db,
+          notifyAdmin: true,
+        });
+      }
+      if (contentEval.flagged) {
+        await queueProfileForSafetyReview({
+          profileId: created.id,
+          slug: created.slug,
+          reason: "automated_content_rule",
+          details: contentEval.reasons.join("; "),
+          db: ctx.db,
+          notifyAdmin: true,
+        });
+      }
 
       await markProfileDirty({ profileId: created.id, slug: created.slug });
       return created;
@@ -304,6 +390,17 @@ export const profileRouter = createTRPCRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Profile not found." });
       }
 
+      if (
+        input.trackingPixels &&
+        (input.trackingPixels.metaPixelId || input.trackingPixels.gaMeasurementId) &&
+        ctx.workspace.plan !== "PRO"
+      ) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "Tracking pixels (Meta Pixel & GA4) require a Pro plan.",
+        });
+      }
+
       if (input.avatarUploadId) {
         const [ownedUpload] = await ctx.db
           .select({ id: uploads.id })
@@ -311,7 +408,8 @@ export const profileRouter = createTRPCRouter({
           .where(
             and(
               eq(uploads.id, input.avatarUploadId),
-              eq(uploads.workspaceId, ctx.workspace.id)
+              eq(uploads.workspaceId, ctx.workspace.id),
+              eq(uploads.isPrivate, false)
             )
           )
           .limit(1);
@@ -319,10 +417,26 @@ export const profileRouter = createTRPCRouter({
         if (!ownedUpload) {
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "Avatar upload does not belong to this workspace.",
+            message: "Public avatar upload does not belong to this workspace.",
           });
         }
       }
+
+      const contentEval = await scanProfileUrlsAndContent(ctx.db, {
+        urls: [
+          input.theme?.backgroundMode === "image" ? input.theme.backgroundValue : null,
+          input.theme?.bannerImageUrl,
+          input.seo?.ogImageUrl,
+          input.vcardConfig?.website,
+        ],
+        texts: [
+          input.displayName ?? existing.displayName,
+          input.bio ?? existing.bio,
+          input.seo?.title,
+          input.seo?.description,
+          ...extractVcardTexts(input.vcardConfig ?? existing.vcardConfig),
+        ],
+      });
 
       let nextSlug = existing.slug;
       let slugChanged = false;
@@ -345,9 +459,23 @@ export const profileRouter = createTRPCRouter({
       }
 
       const now = new Date();
+      // Mandatory Report link per Plan v1.0 §4 — cannot be disabled by creators.
+      // Preserve AI wordmark & Visitor Chat fields (managed exclusively via sanitized ai.* procedures).
+      const nextSettings = {
+        ...existing.settings,
+        ...(input.settings !== undefined
+          ? { showShareButton: input.settings.showShareButton }
+          : {}),
+        showReportLink: true,
+      };
 
       const updated = await ctx.db.transaction(async (tx) => {
         if (slugChanged) {
+          // Clear any old redirect pointing away from the newly reclaimed slug (prevents A -> B -> A self-redirect)
+          await tx
+            .delete(slugRedirects)
+            .where(eq(slugRedirects.oldSlug, nextSlug));
+
           const expiresAt = new Date(now.getTime() + env.SLUG_REDIRECT_TTL_DAYS * MS_PER_DAY);
           await tx
             .insert(slugRedirects)
@@ -363,6 +491,22 @@ export const profileRouter = createTRPCRouter({
                 expiresAt,
               },
             });
+
+          // Keep PROFILE-target QR codes synced with the renamed profile slug
+          const nextProfileUrl = `${env.PUBLIC_URL.replace(/\/$/, "")}/${encodeURIComponent(nextSlug)}`;
+          await tx
+            .update(qrCodes)
+            .set({
+              destinationUrl: nextProfileUrl,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(qrCodes.workspaceId, ctx.workspace.id),
+                eq(qrCodes.targetType, "PROFILE"),
+                eq(qrCodes.profileId, existing.id)
+              )
+            );
         }
 
         const [row] = await tx
@@ -377,7 +521,7 @@ export const profileRouter = createTRPCRouter({
                 : existing.avatarUploadId,
             theme: input.theme ?? existing.theme,
             seo: input.seo ?? existing.seo,
-            settings: input.settings ?? existing.settings,
+            settings: nextSettings,
             vcardConfig: input.vcardConfig ?? existing.vcardConfig,
             trackingPixels: input.trackingPixels ?? existing.trackingPixels,
             liteLinkIds: input.liteLinkIds ?? existing.liteLinkIds,
@@ -388,6 +532,39 @@ export const profileRouter = createTRPCRouter({
 
         return row;
       });
+
+      if (slugChanged) {
+        const watchlistHit = matchesSlugWatchlist(updated.slug);
+        if (watchlistHit) {
+          await queueProfileForSafetyReview({
+            profileId: updated.id,
+            slug: updated.slug,
+            reason: "brand_watchlist_review",
+            details: `Renamed handle "@${updated.slug}" matched ${watchlistHit.category} watch-list entry "${watchlistHit.pattern}".`,
+            db: ctx.db,
+            notifyAdmin: true,
+          });
+        }
+
+        const attachedDomains = await ctx.db
+          .select({ id: customDomains.id, hostname: customDomains.hostname })
+          .from(customDomains)
+          .where(eq(customDomains.profileId, updated.id));
+        for (const domain of attachedDomains) {
+          await invalidateCustomDomainCache(domain.hostname).catch(() => undefined);
+          await markDomainDirty({ domainId: domain.id });
+        }
+      }
+      if (contentEval.flagged) {
+        await queueProfileForSafetyReview({
+          profileId: updated.id,
+          slug: updated.slug,
+          reason: "automated_content_rule",
+          details: contentEval.reasons.join("; "),
+          db: ctx.db,
+          notifyAdmin: true,
+        });
+      }
 
       await markProfileDirty({
         profileId: updated.id,
@@ -421,26 +598,6 @@ export const profileRouter = createTRPCRouter({
         "Your workspace is in Lite mode. Reactivate your plan to create profiles from templates."
       );
 
-      const [countRow] = await ctx.db
-        .select({ total: count() })
-        .from(profiles)
-        .where(eq(profiles.workspaceId, ctx.workspace.id));
-
-      if (Number(countRow?.total ?? 0) >= ctx.workspace.profileLimit) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: `Your plan allows up to ${ctx.workspace.profileLimit} profile(s). Upgrade to add more.`,
-        });
-      }
-
-      const availability = await checkSlugAvailability(input.slug, { db: ctx.db });
-      if (!availability.valid) {
-        throw new TRPCError({
-          code: availability.code === "TAKEN" ? "CONFLICT" : "BAD_REQUEST",
-          message: availability.message,
-        });
-      }
-
       const [tpl] = await ctx.db
         .select()
         .from(templates)
@@ -451,11 +608,42 @@ export const profileRouter = createTRPCRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Template not found." });
       }
 
+      const contentEval = await scanProfileUrlsAndContent(ctx.db, {
+        texts: [input.displayName, input.bio ?? tpl.snapshot.bio],
+      });
+
       const presetTheme = getThemePresetById(tpl.snapshot.themePresetId) ?? createDefaultTheme();
       const isNoindex =
         ctx.workspace.subscriptionStatus === "PROSPECT" || !ctx.user.emailVerified;
 
       const created = await ctx.db.transaction(async (tx) => {
+        const [lockedWorkspace] = await tx
+          .select({ id: workspaces.id, profileLimit: workspaces.profileLimit })
+          .from(workspaces)
+          .where(eq(workspaces.id, ctx.workspace.id))
+          .for("update");
+
+        const [countRow] = await tx
+          .select({ total: count() })
+          .from(profiles)
+          .where(eq(profiles.workspaceId, ctx.workspace.id));
+
+        const limit = lockedWorkspace?.profileLimit ?? ctx.workspace.profileLimit;
+        if (Number(countRow?.total ?? 0) >= limit) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: `Your plan allows up to ${limit} profile(s). Upgrade to add more.`,
+          });
+        }
+
+        const availability = await checkSlugAvailability(input.slug, { db: tx });
+        if (!availability.valid) {
+          throw new TRPCError({
+            code: availability.code === "TAKEN" ? "CONFLICT" : "BAD_REQUEST",
+            message: availability.message,
+          });
+        }
+
         const [profile] = await tx
           .insert(profiles)
           .values({
@@ -485,6 +673,28 @@ export const profileRouter = createTRPCRouter({
         return profile;
       });
 
+      const watchlistHit = matchesSlugWatchlist(created.slug);
+      if (watchlistHit) {
+        await queueProfileForSafetyReview({
+          profileId: created.id,
+          slug: created.slug,
+          reason: "brand_watchlist_review",
+          details: `Handle "@${created.slug}" matched ${watchlistHit.category} watch-list entry "${watchlistHit.pattern}".`,
+          db: ctx.db,
+          notifyAdmin: true,
+        });
+      }
+      if (contentEval.flagged) {
+        await queueProfileForSafetyReview({
+          profileId: created.id,
+          slug: created.slug,
+          reason: "automated_content_rule",
+          details: contentEval.reasons.join("; "),
+          db: ctx.db,
+          notifyAdmin: true,
+        });
+      }
+
       await markProfileDirty({ profileId: created.id, slug: created.slug });
       return created;
     }),
@@ -503,18 +713,6 @@ export const profileRouter = createTRPCRouter({
         "Your workspace is in Lite mode. Reactivate your plan to duplicate profiles."
       );
 
-      const [countRow] = await ctx.db
-        .select({ total: count() })
-        .from(profiles)
-        .where(eq(profiles.workspaceId, ctx.workspace.id));
-
-      if (Number(countRow?.total ?? 0) >= ctx.workspace.profileLimit) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: `Your plan allows up to ${ctx.workspace.profileLimit} profile(s). Upgrade to duplicate this page.`,
-        });
-      }
-
       const [source] = await ctx.db
         .select()
         .from(profiles)
@@ -528,14 +726,6 @@ export const profileRouter = createTRPCRouter({
 
       if (!source) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Source profile not found." });
-      }
-
-      const availability = await checkSlugAvailability(input.newSlug, { db: ctx.db });
-      if (!availability.valid) {
-        throw new TRPCError({
-          code: availability.code === "TAKEN" ? "CONFLICT" : "BAD_REQUEST",
-          message: availability.message,
-        });
       }
 
       const [sourceTabs, sourceBlocks] = await Promise.all([
@@ -555,17 +745,48 @@ export const profileRouter = createTRPCRouter({
         ctx.workspace.subscriptionStatus === "PROSPECT" || !ctx.user.emailVerified;
 
       const duplicated = await ctx.db.transaction(async (tx) => {
+        const [lockedWorkspace] = await tx
+          .select({ id: workspaces.id, profileLimit: workspaces.profileLimit })
+          .from(workspaces)
+          .where(eq(workspaces.id, ctx.workspace.id))
+          .for("update");
+
+        const [countRow] = await tx
+          .select({ total: count() })
+          .from(profiles)
+          .where(eq(profiles.workspaceId, ctx.workspace.id));
+
+        const limit = lockedWorkspace?.profileLimit ?? ctx.workspace.profileLimit;
+        if (Number(countRow?.total ?? 0) >= limit) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: `Your plan allows up to ${limit} profile(s). Upgrade to duplicate this page.`,
+          });
+        }
+
+        const availability = await checkSlugAvailability(input.newSlug, { db: tx });
+        if (!availability.valid) {
+          throw new TRPCError({
+            code: availability.code === "TAKEN" ? "CONFLICT" : "BAD_REQUEST",
+            message: availability.message,
+          });
+        }
+
+        const safeCopyDisplayName =
+          input.newDisplayName ?? `${source.displayName.slice(0, 73).trimEnd()} (Copy)`;
+
         const [created] = await tx
           .insert(profiles)
           .values({
             workspaceId: ctx.workspace.id,
             slug: availability.normalized,
-            displayName: input.newDisplayName ?? `${source.displayName} (Copy)`,
+            displayName: safeCopyDisplayName,
             bio: source.bio,
             avatarUploadId: source.avatarUploadId,
             theme: migrateTheme(source.theme),
-            seo: source.seo,
-            settings: source.settings,
+            // Clear custom SEO metadata on duplicate so copied page does not collide with source title/description
+            seo: {},
+            settings: { ...source.settings, showReportLink: true },
             vcardConfig: migrateVcardConfig(source.vcardConfig),
             isNoindex,
           })
@@ -587,8 +808,9 @@ export const profileRouter = createTRPCRouter({
           tabIdMap.set(tab.id, insertedTab.id);
         }
 
-        // Insert top-level blocks (including folders) first so folder UUIDs can be remapped
+        // Insert top-level blocks (including folders) first so folder & liteLink UUIDs can be remapped
         const folderIdMap = new Map<string, string>();
+        const blockIdMap = new Map<string, string>();
         const duplicatedScheduledBlocks: Array<{
           id: string;
           publishAt: Date | null;
@@ -622,6 +844,7 @@ export const profileRouter = createTRPCRouter({
             })
             .returning({ id: blocks.id });
 
+          blockIdMap.set(item.id, inserted.id);
           if (item.type === "FOLDER") {
             folderIdMap.set(item.id, inserted.id);
           }
@@ -662,6 +885,7 @@ export const profileRouter = createTRPCRouter({
             })
             .returning({ id: blocks.id });
 
+          blockIdMap.set(child.id, insertedChild.id);
           if (!child.isHidden && (child.publishAt || child.unpublishAt)) {
             duplicatedScheduledBlocks.push({
               id: insertedChild.id,
@@ -672,8 +896,36 @@ export const profileRouter = createTRPCRouter({
           }
         }
 
-        return { created, duplicatedScheduledBlocks };
+        const remappedLiteLinkIds = source.liteLinkIds
+          .map((oldId) => blockIdMap.get(oldId))
+          .filter((newId): newId is string => Boolean(newId));
+
+        let finalProfile = created;
+        if (remappedLiteLinkIds.length > 0) {
+          const [withLite] = await tx
+            .update(profiles)
+            .set({ liteLinkIds: remappedLiteLinkIds })
+            .where(eq(profiles.id, created.id))
+            .returning();
+          if (withLite) {
+            finalProfile = withLite;
+          }
+        }
+
+        return { created: finalProfile, duplicatedScheduledBlocks };
       });
+
+      const watchlistHit = matchesSlugWatchlist(duplicated.created.slug);
+      if (watchlistHit) {
+        await queueProfileForSafetyReview({
+          profileId: duplicated.created.id,
+          slug: duplicated.created.slug,
+          reason: "brand_watchlist_review",
+          details: `Duplicated handle "@${duplicated.created.slug}" matched ${watchlistHit.category} watch-list entry "${watchlistHit.pattern}".`,
+          db: ctx.db,
+          notifyAdmin: true,
+        });
+      }
 
       for (const sched of duplicated.duplicatedScheduledBlocks) {
         await syncBlockSchedulePurgeJobs({
@@ -700,22 +952,43 @@ export const profileRouter = createTRPCRouter({
         "Your workspace is in Lite mode. Reactivate your plan to delete profiles."
       );
 
-      const scheduledBlocks = await ctx.db
-        .select({ id: blocks.id })
-        .from(blocks)
-        .innerJoin(profiles, eq(profiles.id, blocks.profileId))
+      const [targetProfile] = await ctx.db
+        .select({
+          id: profiles.id,
+          slug: profiles.slug,
+          avatarUploadId: profiles.avatarUploadId,
+        })
+        .from(profiles)
         .where(
-          and(
-            eq(profiles.id, input.profileId),
-            eq(profiles.workspaceId, ctx.workspace.id),
-            or(isNotNull(blocks.publishAt), isNotNull(blocks.unpublishAt))
-          )
-        );
+          and(eq(profiles.id, input.profileId), eq(profiles.workspaceId, ctx.workspace.id))
+        )
+        .limit(1);
+
+      if (!targetProfile) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Profile not found." });
+      }
+
+      const [profileBlockRows, attachedDomains] = await Promise.all([
+        ctx.db
+          .select({
+            id: blocks.id,
+            thumbnailUploadId: blocks.thumbnailUploadId,
+            fileUploadId: blocks.fileUploadId,
+            publishAt: blocks.publishAt,
+            unpublishAt: blocks.unpublishAt,
+          })
+          .from(blocks)
+          .where(eq(blocks.profileId, targetProfile.id)),
+        ctx.db
+          .select({ id: customDomains.id, hostname: customDomains.hostname })
+          .from(customDomains)
+          .where(eq(customDomains.profileId, targetProfile.id)),
+      ]);
 
       const [deleted] = await ctx.db
         .delete(profiles)
         .where(
-          and(eq(profiles.id, input.profileId), eq(profiles.workspaceId, ctx.workspace.id))
+          and(eq(profiles.id, targetProfile.id), eq(profiles.workspaceId, ctx.workspace.id))
         )
         .returning({ id: profiles.id, slug: profiles.slug });
 
@@ -723,8 +996,35 @@ export const profileRouter = createTRPCRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Profile not found." });
       }
 
-      for (const item of scheduledBlocks) {
-        await removeBlockSchedulePurgeJobs(item.id);
+      const candidateUploadIds: string[] = [];
+      if (targetProfile.avatarUploadId) {
+        candidateUploadIds.push(targetProfile.avatarUploadId);
+      }
+      for (const item of profileBlockRows) {
+        if (item.publishAt || item.unpublishAt) {
+          await removeBlockSchedulePurgeJobs(item.id);
+        }
+        if (item.thumbnailUploadId) candidateUploadIds.push(item.thumbnailUploadId);
+        if (item.fileUploadId) candidateUploadIds.push(item.fileUploadId);
+      }
+
+      for (const domain of attachedDomains) {
+        await invalidateCustomDomainCache(domain.hostname).catch(() => undefined);
+        await markDomainDirty({ domainId: domain.id });
+      }
+
+      await pruneInstagramMirroredUploads({
+        db: ctx.db,
+        workspaceId: ctx.workspace.id,
+        profileId: deleted.id,
+        keepR2Keys: [],
+      });
+
+      if (candidateUploadIds.length > 0) {
+        await cleanupUnreferencedUploads({
+          db: ctx.db,
+          candidateUploadIds,
+        });
       }
 
       await markProfileDirty({ profileId: deleted.id, slug: deleted.slug });

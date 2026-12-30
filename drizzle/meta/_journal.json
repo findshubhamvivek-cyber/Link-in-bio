@@ -50,6 +50,34 @@
       "when": 1798232251833,
       "tag": "0006_v1_1_bulk_ops_instagram",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798539819947,
+      "tag": "0007_v1_1_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798626185963,
+      "tag": "0008_v1_2_api_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798638158810,
+      "tag": "0009_v1_2_esp_integrations",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798641482873,
+      "tag": "0010_v1_2_ai_studio",
+      "breakpoints": true
     }
   ]
 }

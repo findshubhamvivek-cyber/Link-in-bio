@@ -4,6 +4,7 @@ import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
 import { coupons, profiles, promoGrants, workspaces } from "@/db/schema";
 import { markProfileDirty } from "@/lib/cache/purge-batcher";
+import { escapeFormulaSafeCsvCell } from "@/lib/forms/csv";
 import { checkRateLimit } from "@/lib/trust/rate-limit";
 
 const CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -81,14 +82,6 @@ export async function generateCouponBatch(input: GenerateCouponBatchInput) {
   return created;
 }
 
-function csvEscape(value: string | number | null | undefined): string {
-  const str = value === null || value === undefined ? "" : String(value);
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replaceAll('"', '""')}"`;
-  }
-  return str;
-}
-
 export function formatCouponsCsv(rows: Array<typeof coupons.$inferSelect>): string {
   const header = [
     "code",
@@ -104,15 +97,15 @@ export function formatCouponsCsv(rows: Array<typeof coupons.$inferSelect>): stri
 
   const body = rows.map((row) =>
     [
-      csvEscape(row.code),
-      csvEscape(row.batchTag),
-      csvEscape(row.planGranted),
-      csvEscape(row.durationDays),
-      csvEscape(row.maxRedemptions),
-      csvEscape(row.redeemedCount),
-      csvEscape(row.status),
-      csvEscape(row.redeemBy ? row.redeemBy.toISOString() : ""),
-      csvEscape(row.createdAt.toISOString()),
+      escapeFormulaSafeCsvCell(row.code),
+      escapeFormulaSafeCsvCell(row.batchTag),
+      escapeFormulaSafeCsvCell(row.planGranted),
+      escapeFormulaSafeCsvCell(row.durationDays),
+      escapeFormulaSafeCsvCell(row.maxRedemptions),
+      escapeFormulaSafeCsvCell(row.redeemedCount),
+      escapeFormulaSafeCsvCell(row.status),
+      escapeFormulaSafeCsvCell(row.redeemBy ? row.redeemBy.toISOString() : ""),
+      escapeFormulaSafeCsvCell(row.createdAt.toISOString()),
     ].join(",")
   );
 
@@ -138,9 +131,12 @@ export interface RedeemCouponResult {
 }
 
 export class CouponRedeemError extends Error {
-  readonly code: "RATE_LIMITED" | "ALREADY_GRANTED" | "INVALID_OR_USED";
+  readonly code: "RATE_LIMITED" | "ALREADY_GRANTED" | "ALREADY_PAID" | "INVALID_OR_USED";
 
-  constructor(code: "RATE_LIMITED" | "ALREADY_GRANTED" | "INVALID_OR_USED", message: string) {
+  constructor(
+    code: "RATE_LIMITED" | "ALREADY_GRANTED" | "ALREADY_PAID" | "INVALID_OR_USED",
+    message: string
+  ) {
     super(message);
     this.code = code;
   }
@@ -150,6 +146,7 @@ export class CouponRedeemError extends Error {
  * Atomically redeems a standalone coupon for a workspace.
  * Enforces:
  * - Rate limit: 5 attempts / 15 min per IP and per user
+ * - Paid subscription protection: active/on-hold paid workspaces cannot be downgraded/overwritten
  * - Anti-stacking: UNIQUE(workspace_id) on promo_grants
  * - Concurrency safety: single atomic conditional UPDATE ... RETURNING on coupons
  */
@@ -199,6 +196,17 @@ export async function redeemCouponForWorkspace(
 
     if (!workspace) {
       throw new CouponRedeemError("INVALID_OR_USED", "Workspace not found.");
+    }
+
+    // 1b. Never let a promo coupon overwrite or downgrade an active/on-hold paid subscription
+    if (
+      workspace.subscriptionStatus === "ACTIVE" ||
+      workspace.subscriptionStatus === "ON_HOLD"
+    ) {
+      throw new CouponRedeemError(
+        "ALREADY_PAID",
+        "Promo codes cannot be applied to a workspace with an active paid subscription."
+      );
     }
 
     // 2. Anti-stacking check (enforced both in code and by UNIQUE(workspace_id))

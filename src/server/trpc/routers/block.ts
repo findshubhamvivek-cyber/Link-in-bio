@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, isNotNull, isNull, max } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, max } from "drizzle-orm";
 import { z } from "zod";
 import { blocks, profiles, profileTabs, uploads } from "@/db/schema";
 import { markProfileDirty } from "@/lib/cache/purge-batcher";
@@ -13,15 +13,10 @@ import {
   migrateBlockData,
   sanitizeGateForClient,
   validateBlockData,
-  type AnnounceBlockData,
   type BlockData,
   type BlockGateConfig,
   type BlockGateInput,
   type BlockType,
-  type CalendarBlockData,
-  type CountdownBlockData,
-  type MediaBlockData,
-  type SocialsBlockData,
 } from "@/lib/schemas/bio";
 import {
   removeBlockSchedulePurgeJobs,
@@ -29,6 +24,15 @@ import {
   toDateOrNull,
   validateScheduleWindow,
 } from "@/lib/scheduling/schedule-purge";
+import { cleanupUnreferencedUploads } from "@/lib/storage/cleanup";
+import {
+  extractBlockOutboundUrls,
+  extractBlockTexts,
+} from "@/lib/trust/block-urls";
+import {
+  evaluateContentRules,
+  queueProfileForSafetyReview,
+} from "@/lib/trust/content-rules";
 import { isFeatureEnabled } from "@/lib/trust/feature-flags";
 import { isUnsafeVerdict, scanOutboundUrl } from "@/lib/trust/web-risk";
 import { createTRPCRouter, protectedProcedure } from "../init";
@@ -64,11 +68,11 @@ function parseAndValidateSchedule(
   return { publishAt, unpublishAt };
 }
 
-function resolveStoredGate(
+async function resolveStoredGate(
   type: BlockType,
   inputGate: BlockGateInput | null | undefined,
   existingGate: BlockGateConfig | null | undefined
-): BlockGateConfig | null {
+): Promise<BlockGateConfig | null> {
   if (inputGate === undefined) {
     return existingGate ?? null;
   }
@@ -82,53 +86,13 @@ function resolveStoredGate(
     });
   }
   try {
-    return buildStoredGateConfig(inputGate, existingGate);
+    return await buildStoredGateConfig(inputGate, existingGate);
   } catch (error) {
     throw new TRPCError({
       code: "BAD_REQUEST",
       message: error instanceof Error ? error.message : "Invalid gate configuration.",
     });
   }
-}
-
-function isHttpUrl(value: string | null | undefined): value is string {
-  return Boolean(value && (value.startsWith("http://") || value.startsWith("https://")));
-}
-
-function extractUrlsToScan(
-  type: BlockType,
-  url: string | null | undefined,
-  data: unknown
-): string[] {
-  const urls: string[] = [];
-  if (isHttpUrl(url)) {
-    urls.push(url);
-  }
-  if (!data || typeof data !== "object") {
-    return urls;
-  }
-  if (type === "SOCIALS") {
-    const items = (data as SocialsBlockData).items ?? [];
-    for (const item of items) {
-      if (isHttpUrl(item.url)) urls.push(item.url);
-    }
-  } else if (type === "MEDIA") {
-    const media = data as MediaBlockData;
-    if (isHttpUrl(media.sourceUrl)) urls.push(media.sourceUrl);
-    if (isHttpUrl(media.embedUrl)) urls.push(media.embedUrl);
-  } else if (type === "ANNOUNCE") {
-    const announce = data as AnnounceBlockData;
-    if (isHttpUrl(announce.ctaUrl)) urls.push(announce.ctaUrl);
-  } else if (type === "COUNTDOWN") {
-    const countdown = data as CountdownBlockData;
-    if (isHttpUrl(countdown.ctaUrl)) urls.push(countdown.ctaUrl);
-  } else if (type === "CALENDAR") {
-    const calendar = data as CalendarBlockData;
-    for (const item of calendar.items ?? []) {
-      if (isHttpUrl(item.url)) urls.push(item.url);
-    }
-  }
-  return Array.from(new Set(urls));
 }
 
 function normalizeAndValidateBlockData(type: BlockType, raw: unknown): BlockData {
@@ -238,6 +202,8 @@ export const blockRouter = createTRPCRouter({
         }
       }
 
+      let effectiveTabId = input.tabId ?? null;
+
       if (input.parentFolderId) {
         if (input.type === "FOLDER") {
           throw new TRPCError({
@@ -246,7 +212,7 @@ export const blockRouter = createTRPCRouter({
           });
         }
         const [parent] = await ctx.db
-          .select({ id: blocks.id, type: blocks.type })
+          .select({ id: blocks.id, type: blocks.type, tabId: blocks.tabId })
           .from(blocks)
           .where(
             and(
@@ -263,6 +229,8 @@ export const blockRouter = createTRPCRouter({
             message: "Parent folder does not exist on this profile.",
           });
         }
+        // Children always inherit their parent folder's tabId so folder moves never orphan children
+        effectiveTabId = parent.tabId;
       }
 
       if (input.thumbnailUploadId) {
@@ -272,21 +240,33 @@ export const blockRouter = createTRPCRouter({
           .where(
             and(
               eq(uploads.id, input.thumbnailUploadId),
-              eq(uploads.workspaceId, ctx.workspace.id)
+              eq(uploads.workspaceId, ctx.workspace.id),
+              eq(uploads.isPrivate, false)
             )
           )
           .limit(1);
         if (!ownedUpload) {
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "Thumbnail upload does not belong to this workspace.",
+            message: "Public thumbnail upload does not belong to this workspace.",
           });
         }
       }
 
+      if (input.type === "FILE_DOWNLOAD" && !input.fileUploadId) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "File Download blocks require a confirmed private file upload.",
+        });
+      }
+
       if (input.fileUploadId) {
         const [ownedFile] = await ctx.db
-          .select({ id: uploads.id, isPrivate: uploads.isPrivate })
+          .select({
+            id: uploads.id,
+            isPrivate: uploads.isPrivate,
+            status: uploads.status,
+          })
           .from(uploads)
           .where(
             and(
@@ -295,10 +275,10 @@ export const blockRouter = createTRPCRouter({
             )
           )
           .limit(1);
-        if (!ownedFile || !ownedFile.isPrivate) {
+        if (!ownedFile || !ownedFile.isPrivate || ownedFile.status !== "READY") {
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "Downloadable file upload does not exist in this workspace.",
+            message: "Confirmed downloadable file upload does not exist in this workspace.",
           });
         }
       }
@@ -329,8 +309,9 @@ export const blockRouter = createTRPCRouter({
         });
       }
 
+      const outboundUrls = extractBlockOutboundUrls(input.type, input.url, validatedData);
       const enforceWebRisk = await isFeatureEnabled("web_risk_enforce_block", ctx.db);
-      for (const candidateUrl of extractUrlsToScan(input.type, input.url, validatedData)) {
+      for (const candidateUrl of outboundUrls) {
         const scan = await scanOutboundUrl(candidateUrl, { db: ctx.db });
         if (enforceWebRisk && isUnsafeVerdict(scan.verdict)) {
           throw new TRPCError({
@@ -339,6 +320,11 @@ export const blockRouter = createTRPCRouter({
           });
         }
       }
+
+      const contentEval = evaluateContentRules({
+        urls: outboundUrls,
+        texts: extractBlockTexts(input.type, input.title, validatedData),
+      });
 
       let orderKey = input.orderKey;
       if (!orderKey) {
@@ -368,13 +354,13 @@ export const blockRouter = createTRPCRouter({
         input.publishAt,
         input.unpublishAt
       );
-      const storedGateConfig = resolveStoredGate(input.type, input.gateConfig, null);
+      const storedGateConfig = await resolveStoredGate(input.type, input.gateConfig, null);
 
       const [created] = await ctx.db
         .insert(blocks)
         .values({
           profileId: profile.id,
-          tabId: input.tabId ?? null,
+          tabId: effectiveTabId,
           parentFolderId: input.parentFolderId ?? null,
           type: input.type,
           layout: input.layout,
@@ -387,11 +373,23 @@ export const blockRouter = createTRPCRouter({
           gateConfig: storedGateConfig,
           publishAt,
           unpublishAt,
+          isHidden: contentEval.flagged && enforceWebRisk ? true : false,
           orderKey,
         })
         .returning();
 
-      if (created.publishAt || created.unpublishAt) {
+      if (contentEval.flagged) {
+        await queueProfileForSafetyReview({
+          profileId: profile.id,
+          slug: profile.slug,
+          reason: "automated_content_rule",
+          details: `Block ${created.id} (${created.type}) flagged: ${contentEval.reasons.join("; ")}`,
+          db: ctx.db,
+          notifyAdmin: true,
+        });
+      }
+
+      if (!created.isHidden && (created.publishAt || created.unpublishAt)) {
         await syncBlockSchedulePurgeJobs({
           blockId: created.id,
           profileId: profile.id,
@@ -486,19 +484,24 @@ export const blockRouter = createTRPCRouter({
         }
       }
 
-      if (input.parentFolderId) {
-        if (row.block.type === "FOLDER" || input.parentFolderId === row.block.id) {
+      const nextParentFolderId =
+        input.parentFolderId !== undefined ? input.parentFolderId : row.block.parentFolderId;
+
+      let effectiveTabId = input.tabId !== undefined ? input.tabId : row.block.tabId;
+
+      if (nextParentFolderId) {
+        if (row.block.type === "FOLDER" || nextParentFolderId === row.block.id) {
           throw new TRPCError({
             code: "BAD_REQUEST",
             message: "Folders cannot be nested inside a folder.",
           });
         }
         const [parent] = await ctx.db
-          .select({ id: blocks.id, type: blocks.type })
+          .select({ id: blocks.id, type: blocks.type, tabId: blocks.tabId })
           .from(blocks)
           .where(
             and(
-              eq(blocks.id, input.parentFolderId),
+              eq(blocks.id, nextParentFolderId),
               eq(blocks.profileId, row.profileId),
               isNull(blocks.deletedAt)
             )
@@ -510,6 +513,7 @@ export const blockRouter = createTRPCRouter({
             message: "Parent folder does not exist on this profile.",
           });
         }
+        effectiveTabId = parent.tabId;
       }
 
       if (input.thumbnailUploadId) {
@@ -519,21 +523,26 @@ export const blockRouter = createTRPCRouter({
           .where(
             and(
               eq(uploads.id, input.thumbnailUploadId),
-              eq(uploads.workspaceId, ctx.workspace.id)
+              eq(uploads.workspaceId, ctx.workspace.id),
+              eq(uploads.isPrivate, false)
             )
           )
           .limit(1);
         if (!ownedUpload) {
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "Thumbnail upload does not belong to this workspace.",
+            message: "Public thumbnail upload does not belong to this workspace.",
           });
         }
       }
 
       if (input.fileUploadId) {
         const [ownedFile] = await ctx.db
-          .select({ id: uploads.id, isPrivate: uploads.isPrivate })
+          .select({
+            id: uploads.id,
+            isPrivate: uploads.isPrivate,
+            status: uploads.status,
+          })
           .from(uploads)
           .where(
             and(
@@ -542,12 +551,21 @@ export const blockRouter = createTRPCRouter({
             )
           )
           .limit(1);
-        if (!ownedFile || !ownedFile.isPrivate) {
+        if (!ownedFile || !ownedFile.isPrivate || ownedFile.status !== "READY") {
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "Downloadable file upload does not exist in this workspace.",
+            message: "Confirmed downloadable file upload does not exist in this workspace.",
           });
         }
+      }
+
+      const nextFileUploadId =
+        input.fileUploadId !== undefined ? input.fileUploadId : row.block.fileUploadId;
+      if (row.block.type === "FILE_DOWNLOAD" && !nextFileUploadId) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "File Download blocks require a confirmed private file upload.",
+        });
       }
 
       let nextData: BlockData;
@@ -564,9 +582,17 @@ export const blockRouter = createTRPCRouter({
       }
 
       const nextUrl = input.url !== undefined ? input.url : row.block.url;
+      if (row.block.type === "LINK" && !nextUrl) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Link blocks require a valid destination URL.",
+        });
+      }
+      const nextTitle = input.title ?? row.block.title;
 
+      const outboundUrls = extractBlockOutboundUrls(row.block.type, nextUrl, nextData);
       const enforceWebRisk = await isFeatureEnabled("web_risk_enforce_block", ctx.db);
-      for (const candidateUrl of extractUrlsToScan(row.block.type, nextUrl, nextData)) {
+      for (const candidateUrl of outboundUrls) {
         const scan = await scanOutboundUrl(candidateUrl, { db: ctx.db });
         if (enforceWebRisk && isUnsafeVerdict(scan.verdict)) {
           throw new TRPCError({
@@ -576,54 +602,83 @@ export const blockRouter = createTRPCRouter({
         }
       }
 
+      const contentEval = evaluateContentRules({
+        urls: outboundUrls,
+        texts: extractBlockTexts(row.block.type, nextTitle, nextData),
+      });
+
       const { publishAt: nextPublishAt, unpublishAt: nextUnpublishAt } =
         parseAndValidateSchedule(
           input.publishAt !== undefined ? input.publishAt : row.block.publishAt,
           input.unpublishAt !== undefined ? input.unpublishAt : row.block.unpublishAt
         );
 
-      const nextGateConfig = resolveStoredGate(
+      const nextGateConfig = await resolveStoredGate(
         row.block.type,
         input.gateConfig,
         row.block.gateConfig
       );
 
-      const [updated] = await ctx.db
-        .update(blocks)
-        .set({
-          tabId: input.tabId !== undefined ? input.tabId : row.block.tabId,
-          title: input.title ?? row.block.title,
-          url: nextUrl,
-          layout: input.layout ?? row.block.layout,
-          thumbnailUploadId:
-            input.thumbnailUploadId !== undefined
-              ? input.thumbnailUploadId
-              : row.block.thumbnailUploadId,
-          fileUploadId:
-            input.fileUploadId !== undefined
-              ? input.fileUploadId
-              : row.block.fileUploadId,
-          parentFolderId:
-            input.parentFolderId !== undefined
-              ? input.parentFolderId
-              : row.block.parentFolderId,
-          data: nextData,
-          customStyles:
-            input.customStyles !== undefined ? input.customStyles : row.block.customStyles,
-          gateConfig: nextGateConfig,
-          publishAt: nextPublishAt,
-          unpublishAt: nextUnpublishAt,
-          orderKey: input.orderKey ?? row.block.orderKey,
-          isHidden: input.isHidden ?? row.block.isHidden,
-          updatedAt: new Date(),
-        })
-        .where(eq(blocks.id, row.block.id))
-        .returning();
+      const effectiveIsHidden =
+        contentEval.flagged && enforceWebRisk
+          ? true
+          : (input.isHidden ?? row.block.isHidden);
+
+      const now = new Date();
+      const updated = await ctx.db.transaction(async (tx) => {
+        const [saved] = await tx
+          .update(blocks)
+          .set({
+            tabId: effectiveTabId,
+            title: nextTitle,
+            url: nextUrl,
+            layout: input.layout ?? row.block.layout,
+            thumbnailUploadId:
+              input.thumbnailUploadId !== undefined
+                ? input.thumbnailUploadId
+                : row.block.thumbnailUploadId,
+            fileUploadId: nextFileUploadId,
+            parentFolderId: nextParentFolderId,
+            data: nextData,
+            customStyles:
+              input.customStyles !== undefined ? input.customStyles : row.block.customStyles,
+            gateConfig: nextGateConfig,
+            publishAt: nextPublishAt,
+            unpublishAt: nextUnpublishAt,
+            orderKey: input.orderKey ?? row.block.orderKey,
+            isHidden: effectiveIsHidden,
+            updatedAt: now,
+          })
+          .where(eq(blocks.id, row.block.id))
+          .returning();
+
+        // Cascade tabId updates to child blocks when a FOLDER moves between tabs
+        if (row.block.type === "FOLDER" && effectiveTabId !== row.block.tabId) {
+          await tx
+            .update(blocks)
+            .set({ tabId: effectiveTabId, updatedAt: now })
+            .where(eq(blocks.parentFolderId, row.block.id));
+        }
+
+        return saved;
+      });
+
+      if (contentEval.flagged) {
+        await queueProfileForSafetyReview({
+          profileId: row.profileId,
+          slug: row.profileSlug,
+          reason: "automated_content_rule",
+          details: `Block ${updated.id} (${updated.type}) flagged on update: ${contentEval.reasons.join("; ")}`,
+          db: ctx.db,
+          notifyAdmin: true,
+        });
+      }
 
       const scheduleTouched =
         input.publishAt !== undefined ||
         input.unpublishAt !== undefined ||
-        input.isHidden !== undefined;
+        input.isHidden !== undefined ||
+        (contentEval.flagged && enforceWebRisk);
 
       if (scheduleTouched) {
         if (updated.isHidden) {
@@ -675,17 +730,95 @@ export const blockRouter = createTRPCRouter({
       }
 
       const uniqueIds = Array.from(new Set(input.orderedBlockIds));
+
+      let folderTabId: string | null | undefined;
+      if (input.parentFolderId) {
+        const [parentFolder] = await ctx.db
+          .select({ id: blocks.id, type: blocks.type, tabId: blocks.tabId })
+          .from(blocks)
+          .where(
+            and(
+              eq(blocks.id, input.parentFolderId),
+              eq(blocks.profileId, profile.id),
+              isNull(blocks.deletedAt)
+            )
+          )
+          .limit(1);
+
+        if (!parentFolder || parentFolder.type !== "FOLDER") {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Target parent folder does not exist on this profile.",
+          });
+        }
+        folderTabId = parentFolder.tabId;
+      }
+
+      const targetRows = await ctx.db
+        .select({ id: blocks.id, type: blocks.type })
+        .from(blocks)
+        .where(
+          and(
+            eq(blocks.profileId, profile.id),
+            inArray(blocks.id, uniqueIds),
+            isNull(blocks.deletedAt)
+          )
+        );
+
+      const validTargetById = new Map(targetRows.map((row) => [row.id, row]));
+
+      if (input.parentFolderId) {
+        for (const row of targetRows) {
+          if (row.type === "FOLDER" || row.id === input.parentFolderId) {
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: "Folders cannot be nested inside another folder.",
+            });
+          }
+        }
+      }
+
+      const validUniqueIds = uniqueIds.filter((id) => validTargetById.has(id));
+      const validSet = new Set(validUniqueIds);
+
+      // Preserve relative order of any active siblings in this scope omitted from partial reorder requests
+      const scopeCondition = input.parentFolderId
+        ? and(
+            eq(blocks.profileId, profile.id),
+            eq(blocks.parentFolderId, input.parentFolderId),
+            isNull(blocks.deletedAt)
+          )
+        : and(
+            eq(blocks.profileId, profile.id),
+            isNull(blocks.parentFolderId),
+            isNull(blocks.deletedAt)
+          );
+
+      const existingSiblings = await ctx.db
+        .select({ id: blocks.id })
+        .from(blocks)
+        .where(scopeCondition)
+        .orderBy(asc(blocks.orderKey), asc(blocks.createdAt));
+
+      const finalOrderedIds = [
+        ...validUniqueIds,
+        ...existingSiblings
+          .map((sibling) => sibling.id)
+          .filter((id) => !validSet.has(id)),
+      ];
+
       const now = new Date();
 
       await ctx.db.transaction(async (tx) => {
-        for (let index = 0; index < uniqueIds.length; index++) {
-          const blockId = uniqueIds[index];
+        for (let index = 0; index < finalOrderedIds.length; index++) {
+          const blockId = finalOrderedIds[index];
           const orderKey = String(index + 1).padStart(6, "0");
           await tx
             .update(blocks)
             .set({
               orderKey,
               parentFolderId: input.parentFolderId,
+              ...(folderTabId !== undefined ? { tabId: folderTabId } : {}),
               updatedAt: now,
             })
             .where(
@@ -699,7 +832,7 @@ export const blockRouter = createTRPCRouter({
       });
 
       await markProfileDirty({ profileId: profile.id, slug: profile.slug });
-      return { reorderedCount: uniqueIds.length };
+      return { reorderedCount: validUniqueIds.length };
     }),
 
   /**
@@ -821,35 +954,59 @@ export const blockRouter = createTRPCRouter({
 
       // If parent folder is still deleted or missing, promote restored block to top-level
       let nextParentFolderId = existing.block.parentFolderId;
+      let nextTabId = existing.block.tabId;
       if (nextParentFolderId) {
         const [activeParent] = await ctx.db
-          .select({ id: blocks.id })
+          .select({ id: blocks.id, tabId: blocks.tabId })
           .from(blocks)
           .where(and(eq(blocks.id, nextParentFolderId), isNull(blocks.deletedAt)))
           .limit(1);
         if (!activeParent) {
           nextParentFolderId = null;
+        } else {
+          nextTabId = activeParent.tabId;
         }
       }
 
-      const [restored] = await ctx.db
-        .update(blocks)
-        .set({
-          deletedAt: null,
-          parentFolderId: nextParentFolderId,
-          updatedAt: new Date(),
-        })
-        .where(eq(blocks.id, existing.block.id))
-        .returning();
+      const now = new Date();
+      const { restored, restoredChildren } = await ctx.db.transaction(async (tx) => {
+        const [primary] = await tx
+          .update(blocks)
+          .set({
+            deletedAt: null,
+            parentFolderId: nextParentFolderId,
+            tabId: nextTabId,
+            updatedAt: now,
+          })
+          .where(eq(blocks.id, existing.block.id))
+          .returning();
 
-      if (!restored.isHidden && (restored.publishAt || restored.unpublishAt)) {
-        await syncBlockSchedulePurgeJobs({
-          blockId: restored.id,
-          profileId: existing.profileId,
-          slug: existing.profileSlug,
-          publishAt: restored.publishAt,
-          unpublishAt: restored.unpublishAt,
-        });
+        let childrenRows: Array<typeof blocks.$inferSelect> = [];
+        if (existing.block.type === "FOLDER" && existing.block.deletedAt) {
+          childrenRows = await tx
+            .update(blocks)
+            .set({ deletedAt: null, tabId: primary.tabId, updatedAt: now })
+            .where(
+              and(
+                eq(blocks.parentFolderId, existing.block.id),
+                eq(blocks.deletedAt, existing.block.deletedAt)
+              )
+            )
+            .returning();
+        }
+        return { restored: primary, restoredChildren: childrenRows };
+      });
+
+      for (const item of [restored, ...restoredChildren]) {
+        if (!item.isHidden && (item.publishAt || item.unpublishAt)) {
+          await syncBlockSchedulePurgeJobs({
+            blockId: item.id,
+            profileId: existing.profileId,
+            slug: existing.profileSlug,
+            publishAt: item.publishAt,
+            unpublishAt: item.unpublishAt,
+          });
+        }
       }
 
       await markProfileDirty({ profileId: existing.profileId, slug: existing.profileSlug });
@@ -892,10 +1049,24 @@ export const blockRouter = createTRPCRouter({
       const removed = await ctx.db
         .delete(blocks)
         .where(whereClause)
-        .returning({ id: blocks.id });
+        .returning({
+          id: blocks.id,
+          thumbnailUploadId: blocks.thumbnailUploadId,
+          fileUploadId: blocks.fileUploadId,
+        });
 
+      const candidateUploadIds: string[] = [];
       for (const r of removed) {
         await removeBlockSchedulePurgeJobs(r.id);
+        if (r.thumbnailUploadId) candidateUploadIds.push(r.thumbnailUploadId);
+        if (r.fileUploadId) candidateUploadIds.push(r.fileUploadId);
+      }
+
+      if (candidateUploadIds.length > 0) {
+        await cleanupUnreferencedUploads({
+          db: ctx.db,
+          candidateUploadIds,
+        });
       }
 
       return { purgedCount: removed.length };

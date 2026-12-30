@@ -1,8 +1,10 @@
 import { TRPCError } from "@trpc/server";
-import { asc, desc, eq } from "drizzle-orm";
+import { asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getEnv } from "@/config/env";
 import {
+  abuseReports,
+  adminAuditLog,
   coupons,
   featureFlags,
   profiles,
@@ -18,6 +20,7 @@ import {
 } from "@/lib/cache/purge-batcher";
 import {
   createBulkProspectImportBatch,
+  getBulkImportCsvAvailabilityMap,
   getBulkImportExportCsv,
   listBulkImportBatches,
 } from "@/lib/growth/bulk-prospects";
@@ -30,7 +33,12 @@ import {
 } from "@/lib/growth/coupons";
 import { importProfileFromUrl } from "@/lib/growth/importer";
 import { recycleExpiredProspects } from "@/lib/growth/prospect-cleanup";
-import { customStylesSchema, validateBlockData, type BlockType } from "@/lib/schemas/bio";
+import {
+  blockTypeSchema,
+  customStylesSchema,
+  validateBlockData,
+  type BlockType,
+} from "@/lib/schemas/bio";
 import { writeAdminAuditLog } from "@/lib/trust/audit";
 import { invalidateFeatureFlagCache } from "@/lib/trust/feature-flags";
 import { checkRateLimit } from "@/lib/trust/rate-limit";
@@ -39,7 +47,7 @@ import { getBulkProspectImportQueue } from "@/worker/queues";
 import { adminProcedure, createTRPCRouter } from "../init";
 
 const prospectBlockInputSchema = z.object({
-  type: z.enum(["LINK", "SOCIALS", "TEXT", "DIVIDER", "MEDIA", "FOLDER"]),
+  type: blockTypeSchema,
   layout: z.string().min(1).max(40).default("button"),
   title: z.string().trim().max(160).default(""),
   url: z
@@ -161,6 +169,157 @@ export const adminRouter = createTRPCRouter({
       });
 
       return updated;
+    }),
+
+  listAbuseReports: adminProcedure
+    .input(
+      z
+        .object({
+          status: z.enum(["OPEN", "REVIEWED", "ACTIONED", "DISMISSED"]).optional(),
+          limit: z.number().int().min(1).max(200).default(100),
+        })
+        .optional()
+    )
+    .query(async ({ ctx, input }) => {
+      const limit = input?.limit ?? 100;
+      const statusFilter = input?.status;
+
+      const countRes = await ctx.db.execute(sql`
+        SELECT status::text AS status, COUNT(*)::int AS cnt
+        FROM abuse_reports
+        GROUP BY status
+      `);
+
+      const counts = { open: 0, reviewed: 0, actioned: 0, dismissed: 0 };
+      for (const row of countRes.rows as Array<{ status: string; cnt: number }>) {
+        if (row.status === "OPEN") counts.open = Number(row.cnt);
+        if (row.status === "REVIEWED") counts.reviewed = Number(row.cnt);
+        if (row.status === "ACTIONED") counts.actioned = Number(row.cnt);
+        if (row.status === "DISMISSED") counts.dismissed = Number(row.cnt);
+      }
+
+      const baseQuery = ctx.db
+        .select({
+          report: abuseReports,
+          profileSlug: profiles.slug,
+          profileDisplayName: profiles.displayName,
+          profileIsSuspended: profiles.isSuspended,
+        })
+        .from(abuseReports)
+        .innerJoin(profiles, eq(profiles.id, abuseReports.profileId));
+
+      const rows = statusFilter
+        ? await baseQuery
+            .where(eq(abuseReports.status, statusFilter))
+            .orderBy(desc(abuseReports.createdAt))
+            .limit(limit)
+        : await baseQuery.orderBy(desc(abuseReports.createdAt)).limit(limit);
+
+      return {
+        counts,
+        items: rows.map((row) => ({
+          id: row.report.id,
+          profileId: row.report.profileId,
+          profileSlug: row.profileSlug,
+          profileDisplayName: row.profileDisplayName,
+          profileIsSuspended: row.profileIsSuspended,
+          reason: row.report.reason,
+          details: row.report.details,
+          status: row.report.status,
+          createdAt: row.report.createdAt,
+        })),
+      };
+    }),
+
+  updateAbuseReportStatus: adminProcedure
+    .input(
+      z.object({
+        reportId: z.string().uuid(),
+        status: z.enum(["OPEN", "REVIEWED", "ACTIONED", "DISMISSED"]),
+        suspendProfile: z.boolean().default(false),
+        note: z.string().max(240).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const [existing] = await ctx.db
+        .select({
+          report: abuseReports,
+          profileId: profiles.id,
+          profileSlug: profiles.slug,
+        })
+        .from(abuseReports)
+        .innerJoin(profiles, eq(profiles.id, abuseReports.profileId))
+        .where(eq(abuseReports.id, input.reportId))
+        .limit(1);
+
+      if (!existing) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Abuse report not found." });
+      }
+
+      const now = new Date();
+      await ctx.db.transaction(async (tx) => {
+        await tx
+          .update(abuseReports)
+          .set({ status: input.status })
+          .where(eq(abuseReports.id, existing.report.id));
+
+        if (input.suspendProfile) {
+          await tx
+            .update(profiles)
+            .set({ isSuspended: true, updatedAt: now })
+            .where(eq(profiles.id, existing.profileId));
+        }
+      });
+
+      if (input.suspendProfile) {
+        await markProfileDirty({
+          profileId: existing.profileId,
+          slug: existing.profileSlug,
+        });
+      }
+
+      await writeAdminAuditLog({
+        adminId: ctx.user.id,
+        action: input.suspendProfile
+          ? "abuse_report.action_and_suspend"
+          : "abuse_report.update_status",
+        targetType: "abuse_report",
+        targetId: existing.report.id,
+        metadata: {
+          profileId: existing.profileId,
+          slug: existing.profileSlug,
+          status: input.status,
+          suspendProfile: input.suspendProfile,
+          note: input.note ?? null,
+        },
+        clientIp: ctx.clientIp,
+        db: ctx.db,
+      });
+
+      return {
+        id: existing.report.id,
+        status: input.status,
+        profileId: existing.profileId,
+        slug: existing.profileSlug,
+        suspendedProfile: input.suspendProfile,
+      };
+    }),
+
+  listAuditLog: adminProcedure
+    .input(z.object({ limit: z.number().int().min(1).max(200).default(50) }).optional())
+    .query(async ({ ctx, input }) => {
+      return ctx.db
+        .select({
+          id: adminAuditLog.id,
+          action: adminAuditLog.action,
+          targetType: adminAuditLog.targetType,
+          targetId: adminAuditLog.targetId,
+          metadata: adminAuditLog.metadata,
+          createdAt: adminAuditLog.createdAt,
+        })
+        .from(adminAuditLog)
+        .orderBy(desc(adminAuditLog.createdAt))
+        .limit(input?.limit ?? 50);
     }),
 
   purgeBacklog: adminProcedure.query(async () => {
@@ -291,9 +450,10 @@ export const adminRouter = createTRPCRouter({
       } catch (error) {
         if (error instanceof ClaimServiceError) {
           throw new TRPCError({
-            code: error.code === "OPTED_OUT" || error.code === "SLUG_UNAVAILABLE"
-              ? "CONFLICT"
-              : "BAD_REQUEST",
+            code:
+              error.code === "OPTED_OUT" || error.code === "SLUG_UNAVAILABLE"
+                ? "CONFLICT"
+                : "BAD_REQUEST",
             message: error.message,
           });
         }
@@ -311,60 +471,119 @@ export const adminRouter = createTRPCRouter({
         .optional()
     )
     .query(async ({ ctx, input }) => {
+      const env = getEnv();
       const batchTag = input?.batchTag?.trim();
       const limit = input?.limit ?? 200;
+      const activeThreshold = env.PROSPECT_ACTIVE_VIEWS_THRESHOLD;
+
+      const batchWhereSql = batchTag
+        ? sql`WHERE pc.batch_tag = ${batchTag}`
+        : sql``;
 
       const baseQuery = ctx.db
         .select({
           claim: prospectClaims,
           workspaceStatus: workspaces.subscriptionStatus,
+          workspaceDodoSubscriptionId: workspaces.dodoSubscriptionId,
           profileDisplayName: profiles.displayName,
         })
         .from(prospectClaims)
         .leftJoin(workspaces, eq(workspaces.id, prospectClaims.claimedWorkspaceId))
         .leftJoin(profiles, eq(profiles.id, prospectClaims.profileId));
 
-      const rows = batchTag
-        ? await baseQuery
-            .where(eq(prospectClaims.batchTag, batchTag))
-            .orderBy(desc(prospectClaims.createdAt))
-            .limit(limit)
-        : await baseQuery.orderBy(desc(prospectClaims.createdAt)).limit(limit);
+      const [rows, distinctBatchesRes, funnelAggRes] = await Promise.all([
+        batchTag
+          ? baseQuery
+              .where(eq(prospectClaims.batchTag, batchTag))
+              .orderBy(desc(prospectClaims.createdAt))
+              .limit(limit)
+          : baseQuery.orderBy(desc(prospectClaims.createdAt)).limit(limit),
+        ctx.db.execute(sql`
+          SELECT DISTINCT batch_tag
+          FROM prospect_claims
+          ORDER BY batch_tag ASC
+        `),
+        ctx.db.execute(sql`
+          WITH profile_views AS (
+            SELECT profile_id, COALESCE(SUM(count), 0)::bigint AS total_views
+            FROM analytics_hourly_rollups
+            WHERE event_type = 'VIEW'
+            GROUP BY profile_id
+          )
+          SELECT
+            COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE pc.status = 'CREATED')::int AS created,
+            COUNT(*) FILTER (
+              WHERE pc.preview_views > 0
+                 OR pc.status IN ('PREVIEW_VIEWED', 'CLAIMED')
+            )::int AS preview_viewed,
+            COUNT(*) FILTER (WHERE pc.status = 'CLAIMED')::int AS claimed,
+            COUNT(*) FILTER (
+              WHERE pc.status = 'CLAIMED'
+                AND COALESCE(pv.total_views, 0) > ${activeThreshold}
+            )::int AS active,
+            COUNT(*) FILTER (
+              WHERE pc.status = 'CLAIMED'
+                AND w.subscription_status = 'ACTIVE'
+            )::int AS converted_to_paid,
+            COUNT(*) FILTER (
+              WHERE pc.status = 'CLAIMED'
+                AND w.subscription_status = 'LITE'
+            )::int AS lite,
+            COUNT(*) FILTER (WHERE pc.status = 'OPTED_OUT')::int AS opted_out,
+            COUNT(*) FILTER (WHERE pc.status = 'EXPIRED_RECYCLED')::int AS expired_recycled,
+            COUNT(*) FILTER (WHERE pc.status = 'REVERSED')::int AS reversed
+          FROM prospect_claims pc
+          LEFT JOIN workspaces w ON w.id = pc.claimed_workspace_id
+          LEFT JOIN profile_views pv ON pv.profile_id = pc.profile_id
+          ${batchWhereSql}
+        `),
+      ]);
 
-      // Compute §3.7 outreach funnel counts
-      const funnel = {
-        total: rows.length,
-        created: 0,
-        previewViewed: 0,
-        claimed: 0,
-        convertedToPaid: 0,
-        lite: 0,
-        optedOut: 0,
-        expiredRecycled: 0,
-        reversed: 0,
-        claimRatePercent: 0,
+      const agg = (funnelAggRes.rows[0] ?? {}) as {
+        total?: number;
+        created?: number;
+        preview_viewed?: number;
+        claimed?: number;
+        active?: number;
+        converted_to_paid?: number;
+        lite?: number;
+        opted_out?: number;
+        expired_recycled?: number;
+        reversed?: number;
       };
 
-      const batchSet = new Set<string>();
-      for (const row of rows) {
-        batchSet.add(row.claim.batchTag);
-        if (row.claim.status === "CREATED") funnel.created += 1;
-        if (row.claim.status === "PREVIEW_VIEWED") funnel.previewViewed += 1;
-        if (row.claim.status === "CLAIMED") {
-          funnel.claimed += 1;
-          if (row.workspaceStatus === "ACTIVE") funnel.convertedToPaid += 1;
-          if (row.workspaceStatus === "LITE") funnel.lite += 1;
-        }
-        if (row.claim.status === "OPTED_OUT") funnel.optedOut += 1;
-        if (row.claim.status === "EXPIRED_RECYCLED") funnel.expiredRecycled += 1;
-        if (row.claim.status === "REVERSED") funnel.reversed += 1;
-      }
-      funnel.claimRatePercent =
-        funnel.total > 0 ? Math.round((funnel.claimed / funnel.total) * 1000) / 10 : 0;
+      const total = Number(agg.total ?? 0);
+      const claimed = Number(agg.claimed ?? 0);
+
+      // §3.7 outreach funnel counts across ALL matching prospects (unclipped by table limit)
+      const funnel = {
+        total,
+        created: Number(agg.created ?? 0),
+        previewViewed: Number(agg.preview_viewed ?? 0),
+        claimed,
+        active: Number(agg.active ?? 0),
+        activeThreshold,
+        convertedToPaid: Number(agg.converted_to_paid ?? 0),
+        lite: Number(agg.lite ?? 0),
+        optedOut: Number(agg.opted_out ?? 0),
+        expiredRecycled: Number(agg.expired_recycled ?? 0),
+        reversed: Number(agg.reversed ?? 0),
+        claimRatePercent: total > 0 ? Math.round((claimed / total) * 1000) / 10 : 0,
+      };
+
+      const batchTags = (distinctBatchesRes.rows as Array<{ batch_tag: string }>)
+        .map((r) => r.batch_tag)
+        .filter(Boolean);
 
       return {
         funnel,
-        batchTags: Array.from(batchSet).sort(),
+        batchTags,
+        grantBounds: {
+          minDays: env.PROSPECT_MIN_GRANT_DAYS,
+          maxDays: env.PROSPECT_MAX_GRANT_DAYS,
+          defaultDays: env.PROSPECT_DEFAULT_GRANT_DAYS,
+        },
         items: rows.map((row) => ({
           id: row.claim.id,
           prospectSlug: row.claim.prospectSlug,
@@ -372,6 +591,7 @@ export const adminRouter = createTRPCRouter({
           batchTag: row.claim.batchTag,
           status: row.claim.status,
           workspaceStatus: row.workspaceStatus ?? null,
+          hasDodoSubscription: Boolean(row.workspaceDodoSubscriptionId),
           grantPlan: row.claim.grantPlan,
           grantDays: row.claim.grantDays,
           previewViews: row.claim.previewViews,
@@ -403,10 +623,10 @@ export const adminRouter = createTRPCRouter({
   startBulkProspectImport: adminProcedure
     .input(
       z.object({
-        csvText: z.string().min(5).max(500_000),
+        csvText: z.string().min(5),
         batchTag: z.string().trim().min(1).max(64).default("bulk"),
         grantPlan: z.enum(["STARTER", "PRO"]).default("PRO"),
-        grantDays: z.number().int().min(7).max(365).optional(),
+        grantDays: z.number().int().positive().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -428,15 +648,31 @@ export const adminRouter = createTRPCRouter({
       }
 
       const queue = getBulkProspectImportQueue();
-      await queue.add(
-        "process-bulk-prospect-import",
-        {
-          batchId: created.batch.id,
-          adminId: ctx.user.id,
-          rows: created.rows,
-        },
-        { jobId: `bulk-prospect-${created.batch.id}` }
-      );
+      try {
+        await queue.add(
+          "process-bulk-prospect-import",
+          {
+            batchId: created.batch.id,
+            adminId: ctx.user.id,
+            rows: created.rows,
+          },
+          { jobId: `bulk-prospect-${created.batch.id}` }
+        );
+      } catch (enqueueErr) {
+        const failedAt = new Date();
+        await ctx.db
+          .update(prospectImportBatches)
+          .set({ status: "FAILED", completedAt: failedAt, updatedAt: failedAt })
+          .where(eq(prospectImportBatches.id, created.batch.id))
+          .catch(() => undefined);
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message:
+            enqueueErr instanceof Error
+              ? `Could not enqueue bulk import job: ${enqueueErr.message}`
+              : "Could not enqueue bulk import job.",
+        });
+      }
 
       await writeAdminAuditLog({
         adminId: ctx.user.id,
@@ -459,14 +695,27 @@ export const adminRouter = createTRPCRouter({
   listBulkImportBatches: adminProcedure
     .input(z.object({ limit: z.number().int().min(1).max(100).default(20) }).optional())
     .query(async ({ ctx, input }) => {
+      const env = getEnv();
       const batches = await listBulkImportBatches({
         db: ctx.db,
         limit: input?.limit ?? 20,
       });
+      const completedIds = batches
+        .filter((b) => b.status === "COMPLETED")
+        .map((b) => b.id);
+      const csvAvailability = await getBulkImportCsvAvailabilityMap(completedIds);
+
       return {
-        batches,
-        maxRows: getEnv().BULK_PROSPECT_MAX_ROWS,
-        exportTtlSeconds: getEnv().BULK_PROSPECT_EXPORT_TTL_SECONDS,
+        batches: batches.map((b) => ({
+          ...b,
+          csvAvailable: b.status === "COMPLETED" && Boolean(csvAvailability.get(b.id)),
+        })),
+        maxRows: env.BULK_PROSPECT_MAX_ROWS,
+        maxCsvBytes: env.BULK_PROSPECT_MAX_CSV_BYTES,
+        maxActiveBatches: env.BULK_PROSPECT_MAX_ACTIVE_BATCHES,
+        minGrantDays: env.PROSPECT_MIN_GRANT_DAYS,
+        maxGrantDays: env.PROSPECT_MAX_GRANT_DAYS,
+        exportTtlSeconds: env.BULK_PROSPECT_EXPORT_TTL_SECONDS,
       };
     }),
 
@@ -579,7 +828,7 @@ export const adminRouter = createTRPCRouter({
         count: z.number().int().min(1).max(500),
         batchTag: z.string().trim().min(1).max(64),
         planGranted: z.enum(["STARTER", "PRO"]).default("PRO"),
-        durationDays: z.number().int().min(7).max(365).optional(),
+        durationDays: z.number().int().min(1).max(3650).optional(),
         maxRedemptions: z.number().int().min(1).max(1000).default(1),
         redeemBy: z.string().datetime().optional().nullable(),
         prefix: z.string().regex(/^[A-Z0-9]{2,8}$/).optional(),
@@ -587,12 +836,23 @@ export const adminRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const env = getEnv();
+      const effectiveDuration = input.durationDays ?? env.COUPON_DEFAULT_DURATION_DAYS;
+      if (
+        effectiveDuration < env.COUPON_MIN_DURATION_DAYS ||
+        effectiveDuration > env.COUPON_MAX_DURATION_DAYS
+      ) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `Coupon duration must be between ${env.COUPON_MIN_DURATION_DAYS} and ${env.COUPON_MAX_DURATION_DAYS} days.`,
+        });
+      }
+
       const created = await generateCouponBatch({
         adminId: ctx.user.id,
         count: input.count,
         batchTag: input.batchTag,
         planGranted: input.planGranted,
-        durationDays: input.durationDays ?? env.COUPON_DEFAULT_DURATION_DAYS,
+        durationDays: effectiveDuration,
         maxRedemptions: input.maxRedemptions,
         redeemBy: input.redeemBy ? new Date(input.redeemBy) : null,
         prefix: input.prefix,
@@ -607,7 +867,8 @@ export const adminRouter = createTRPCRouter({
         metadata: {
           count: created.length,
           planGranted: input.planGranted,
-          durationDays: input.durationDays ?? env.COUPON_DEFAULT_DURATION_DAYS,
+          durationDays: effectiveDuration,
+          redeemBy: input.redeemBy ?? null,
         },
         clientIp: ctx.clientIp,
         db: ctx.db,
@@ -624,20 +885,30 @@ export const adminRouter = createTRPCRouter({
   listCoupons: adminProcedure
     .input(z.object({ batchTag: z.string().max(64).optional() }).optional())
     .query(async ({ ctx, input }) => {
-      const items = await listCouponsByBatch({
-        batchTag: input?.batchTag,
-        db: ctx.db,
-      });
-      const batchTags = Array.from(new Set(items.map((item) => item.batchTag))).sort();
+      const [items, distinctBatchesRes] = await Promise.all([
+        listCouponsByBatch({
+          batchTag: input?.batchTag,
+          db: ctx.db,
+        }),
+        ctx.db.execute(sql`
+          SELECT DISTINCT batch_tag
+          FROM coupons
+          ORDER BY batch_tag ASC
+        `),
+      ]);
+      const batchTags = (distinctBatchesRes.rows as Array<{ batch_tag: string }>)
+        .map((r) => r.batch_tag)
+        .filter(Boolean);
       return { items, batchTags };
     }),
 
   exportCouponBatchCsv: adminProcedure
     .input(z.object({ batchTag: z.string().max(64).optional() }).optional())
     .query(async ({ ctx, input }) => {
+      const env = getEnv();
       const items = await listCouponsByBatch({
         batchTag: input?.batchTag,
-        limit: 2000,
+        limit: env.COUPON_EXPORT_MAX_ROWS,
         db: ctx.db,
       });
       return {

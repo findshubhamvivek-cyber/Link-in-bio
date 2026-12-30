@@ -9,32 +9,62 @@ const APP_ONLY_PREFIXES = [
   "/signup",
   "/dashboard",
   "/admin",
+  "/claim",
   "/settings",
   "/billing",
 ];
-const SYSTEM_PREFIXES = [
-  "/api",
+
+// Paths that must always pass through on any host (including custom domains)
+const UNIVERSAL_PASSTHROUGH_PREFIXES = [
   "/_next",
-  "/_e",
+  "/api/e",
+  "/api/public",
+  "/api/health",
+  "/custom-host",
+  "/ll-chat.js",
+  "/icon.svg",
+  "/favicon.ico",
+];
+
+// SaaS routes valid on APP_HOST / PUBLIC_HOST / loopback, but never leaked on custom domains
+const PLATFORM_SYSTEM_PREFIXES = [
+  "/api",
   "/bio",
   "/p",
   "/q",
   "/s",
-  "/custom-host",
-  "/claim",
   "/support",
   "/pricing",
+  "/tools",
   "/privacy",
   "/terms",
-  "/icon.svg",
-  "/favicon.ico",
   "/robots.txt",
   "/sitemap.xml",
 ];
 
-function stripPort(hostHeader: string | null): string {
+const APP_SHORTCUT_REDIRECTS: Record<string, string> = {
+  "/settings": "/dashboard?tab=settings",
+  "/billing": "/dashboard?tab=billing",
+};
+
+export function stripPort(hostHeader: string | null): string {
   if (!hostHeader) return "";
-  return hostHeader.split(":")[0]?.trim().toLowerCase() ?? "";
+  const first = hostHeader.split(",")[0]?.trim().toLowerCase() ?? "";
+  if (!first) return "";
+
+  // Bracketed IPv6 e.g. "[::1]:3000" or "[::1]"
+  if (first.startsWith("[")) {
+    const closeBracket = first.indexOf("]");
+    return closeBracket > 0 ? first.slice(1, closeBracket) : first;
+  }
+
+  // IPv4/hostname with optional single :port (do not split bare IPv6 with multiple colons)
+  const firstColon = first.indexOf(":");
+  const lastColon = first.lastIndexOf(":");
+  if (firstColon !== -1 && firstColon === lastColon) {
+    return first.slice(0, firstColon);
+  }
+  return first;
 }
 
 function matchesPrefix(pathname: string, prefixes: string[]): boolean {
@@ -78,7 +108,7 @@ export function proxy(request: NextRequest) {
     return NextResponse.rewrite(rewriteUrl);
   }
 
-  if (matchesPrefix(pathname, SYSTEM_PREFIXES)) {
+  if (matchesPrefix(pathname, UNIVERSAL_PASSTHROUGH_PREFIXES)) {
     return NextResponse.next();
   }
 
@@ -96,13 +126,13 @@ export function proxy(request: NextRequest) {
     !requestHost ||
     requestHost === "localhost" ||
     requestHost === "127.0.0.1" ||
-    requestHost === "::1" ||
-    requestHost === "[::1]";
+    requestHost === "::1";
 
   const isRsc =
     Boolean(request.headers.get("rsc")) || request.nextUrl.searchParams.has("_rsc");
 
-  // Zero-IO custom domain routing: synchronously rewrite unknown hosts to /custom-host
+  // Zero-IO custom domain routing: runs BEFORE SaaS system routes so custom domains
+  // never leak /pricing, /support, /claim, /s, /q, or /api/trpc.
   if (!isAppHost && !isPublicHost && !isLoopbackHost) {
     const rewriteUrl = request.nextUrl.clone();
     rewriteUrl.pathname = "/custom-host";
@@ -123,16 +153,42 @@ export function proxy(request: NextRequest) {
     return response;
   }
 
+  // App host always sets private, no-store and redirects root/shortcut paths
   if (isAppHost) {
     if (pathname === "/") {
-      return NextResponse.redirect(new URL("/dashboard", request.url));
+      const redirect = NextResponse.redirect(new URL("/dashboard", request.url));
+      redirect.headers.set("Cache-Control", "private, no-store");
+      return redirect;
+    }
+    const shortcutTarget = APP_SHORTCUT_REDIRECTS[pathname];
+    if (shortcutTarget) {
+      const redirect = NextResponse.redirect(new URL(shortcutTarget, request.url));
+      redirect.headers.set("Cache-Control", "private, no-store");
+      return redirect;
     }
     const response = NextResponse.next();
     response.headers.set("Cache-Control", "private, no-store");
     return response;
   }
 
+  // Shortcut redirects on loopback as well
+  const loopbackShortcut = isLoopbackHost ? APP_SHORTCUT_REDIRECTS[pathname] : undefined;
+  if (loopbackShortcut) {
+    const redirect = NextResponse.redirect(new URL(loopbackShortcut, request.url));
+    redirect.headers.set("Cache-Control", "private, no-store");
+    return redirect;
+  }
+
+  if (matchesPrefix(pathname, PLATFORM_SYSTEM_PREFIXES)) {
+    return NextResponse.next();
+  }
+
+  // Redirect app-only routes (including /claim/*) from PUBLIC_HOST to APP_URL
   if (isPublicHost && matchesPrefix(pathname, APP_ONLY_PREFIXES) && appOrigin) {
+    const shortcutTarget = APP_SHORTCUT_REDIRECTS[pathname];
+    if (shortcutTarget) {
+      return NextResponse.redirect(`${appOrigin}${shortcutTarget}`);
+    }
     return NextResponse.redirect(`${appOrigin}${pathname}${search}`);
   }
 

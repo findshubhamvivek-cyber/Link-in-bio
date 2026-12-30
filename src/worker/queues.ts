@@ -21,6 +21,9 @@ export const QUEUE_NAMES = {
   BULK_PROSPECT_IMPORT: "bulk-prospect-import",
   INSTAGRAM_SYNC: "instagram-sync",
   INSTAGRAM_TOKEN_REFRESH: "instagram-token-refresh",
+  BLOCK_RESCAN: "block-rescan",
+  MAINTENANCE_CLEANUP: "maintenance-cleanup",
+  ESP_SYNC: "esp-sync",
 } as const;
 
 export interface ImageProcessingJobData {
@@ -55,6 +58,15 @@ export interface BulkProspectImportJobData {
 
 export interface ScheduledTriggerJobData {
   trigger: "scheduled" | "manual";
+}
+
+export interface InstagramSyncJobData {
+  trigger: "scheduled" | "manual";
+  profileId?: string;
+}
+
+export interface EspSyncJobData {
+  submissionId: string;
 }
 
 export type CachePurgeJobData = ScheduledTriggerJobData;
@@ -227,8 +239,8 @@ export function getBulkProspectImportQueue(): Queue<BulkProspectImportJobData> {
   );
 }
 
-export function getInstagramSyncQueue(): Queue<ScheduledTriggerJobData> {
-  return getOrCreateQueue<ScheduledTriggerJobData>(
+export function getInstagramSyncQueue(): Queue<InstagramSyncJobData> {
+  return getOrCreateQueue<InstagramSyncJobData>(
     QUEUE_NAMES.INSTAGRAM_SYNC,
     getScheduledQueueJobOptions(2)
   );
@@ -238,6 +250,39 @@ export function getInstagramTokenRefreshQueue(): Queue<ScheduledTriggerJobData> 
   return getOrCreateQueue<ScheduledTriggerJobData>(
     QUEUE_NAMES.INSTAGRAM_TOKEN_REFRESH,
     getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getBlockRescanQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.BLOCK_RESCAN,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getMaintenanceCleanupQueue(): Queue<ScheduledTriggerJobData> {
+  return getOrCreateQueue<ScheduledTriggerJobData>(
+    QUEUE_NAMES.MAINTENANCE_CLEANUP,
+    getScheduledQueueJobOptions(2)
+  );
+}
+
+export function getEspSyncQueue(): Queue<EspSyncJobData> {
+  const env = getEnv();
+  return getOrCreateQueue<EspSyncJobData>(QUEUE_NAMES.ESP_SYNC, {
+    attempts: env.ESP_DELIVERY_MAX_ATTEMPTS,
+    backoff: { type: "exponential" as const, delay: env.ESP_DELIVERY_BACKOFF_MS },
+    removeOnComplete: env.QUEUE_KEEP_COMPLETED,
+    removeOnFail: env.QUEUE_KEEP_FAILED,
+  });
+}
+
+export async function enqueueEspLeadSync(submissionId: string): Promise<void> {
+  const queue = getEspSyncQueue();
+  await queue.add(
+    "deliver-lead",
+    { submissionId },
+    { jobId: `esp-sync-${submissionId}` }
   );
 }
 

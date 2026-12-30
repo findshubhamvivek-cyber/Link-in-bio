@@ -1,10 +1,12 @@
 import type { Queue } from "bullmq";
 import { and, eq, gte, isNull, lte, or } from "drizzle-orm";
+import type Redis from "ioredis";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
 import { blocks, profiles, workspaces } from "@/db/schema";
 import { markProfileDirty } from "@/lib/cache/purge-batcher";
 import { logger } from "@/lib/logger";
+import { getCacheRedis } from "@/lib/redis";
 import { isWorkspaceFullAccess } from "@/server/trpc/routers/workspace";
 import { getSchedulePurgeQueue, type SchedulePurgeJobData } from "@/worker/queues";
 export {
@@ -128,20 +130,54 @@ export async function processSchedulePurgeJob(
   return { purged: true };
 }
 
+const SCHEDULE_RECONCILE_WATERMARK_KEY = "schedule:last_reconciled_at";
+const MAX_WATERMARK_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
+
 /**
  * Safety-net periodic reconciler: scans active blocks whose publishAt or unpublishAt crossed
- * recently (within the last reconcile interval + 60s buffer) and marks those FULL profiles dirty,
- * guaranteeing scheduled visibility transitions survive even a Redis restart/flush.
+ * since the last persisted reconciliation watermark (plus SCHEDULE_RECONCILE_BUFFER_SECONDS)
+ * and marks those FULL profiles dirty, guaranteeing scheduled visibility transitions survive
+ * both Redis restarts and worker outages longer than a single reconcile tick.
  */
 export async function reconcileRecentlyTriggeredSchedules(
-  options: { db?: Database; now?: Date; lookbackSeconds?: number; redisKey?: string } = {}
+  options: {
+    db?: Database;
+    now?: Date;
+    lookbackSeconds?: number;
+    redisKey?: string;
+    cacheRedis?: Redis;
+  } = {}
 ): Promise<{ reconciledProfiles: number }> {
   const env = getEnv();
   const db = options.db ?? getDb();
   const now = options.now ?? new Date();
-  const lookbackSeconds =
-    options.lookbackSeconds ?? env.SCHEDULE_RECONCILE_INTERVAL_SECONDS + 60;
-  const windowStart = new Date(now.getTime() - lookbackSeconds * 1000);
+  const cacheRedis = options.cacheRedis ?? getCacheRedis();
+  const defaultLookbackMs =
+    (env.SCHEDULE_RECONCILE_INTERVAL_SECONDS + env.SCHEDULE_RECONCILE_BUFFER_SECONDS) * 1000;
+
+  let windowStart: Date;
+  if (options.lookbackSeconds !== undefined) {
+    windowStart = new Date(now.getTime() - options.lookbackSeconds * 1000);
+  } else {
+    const rawWatermark = await cacheRedis
+      .get(SCHEDULE_RECONCILE_WATERMARK_KEY)
+      .catch(() => null);
+    const parsedWatermark = rawWatermark ? Number.parseInt(rawWatermark, 10) : Number.NaN;
+    if (
+      Number.isFinite(parsedWatermark) &&
+      parsedWatermark < now.getTime() &&
+      now.getTime() - parsedWatermark <= MAX_WATERMARK_LOOKBACK_MS
+    ) {
+      windowStart = new Date(
+        Math.min(
+          now.getTime() - defaultLookbackMs,
+          parsedWatermark - env.SCHEDULE_RECONCILE_BUFFER_SECONDS * 1000
+        )
+      );
+    } else {
+      windowStart = new Date(now.getTime() - defaultLookbackMs);
+    }
+  }
 
   const rows = await db
     .select({
@@ -173,6 +209,12 @@ export async function reconcileRecentlyTriggeredSchedules(
       slug: row.slug,
       redisKey: options.redisKey,
     });
+  }
+
+  if (options.lookbackSeconds === undefined) {
+    await cacheRedis
+      .set(SCHEDULE_RECONCILE_WATERMARK_KEY, String(now.getTime()), "EX", 604800)
+      .catch(() => undefined);
   }
 
   if (seenProfileIds.size > 0) {

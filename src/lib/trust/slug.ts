@@ -1,10 +1,40 @@
 import { and, eq, gt, ne } from "drizzle-orm";
+import slugWatchlistData from "../../../data/slug-watchlist.json";
 import { getEnv } from "@/config/env";
 import { buildAsciiSlugRegex, type SlugBounds } from "@/config/slug-policy";
 import { getDb, type Database } from "@/db";
 import { profiles, reservedSlugs, slugRedirects } from "@/db/schema";
 
 const NON_ASCII_REGEX = /[^\x20-\x7E]/;
+const REPEATED_SEPARATOR_REGEX = /[-_]{2,}/;
+
+interface SlugWatchlistEntry {
+  pattern: string;
+  category: string;
+}
+
+const WATCHLIST_ENTRIES = (slugWatchlistData as SlugWatchlistEntry[]).map((entry) => ({
+  pattern: entry.pattern.trim().toLowerCase(),
+  category: entry.category,
+}));
+
+export function matchesSlugWatchlist(normalizedSlug: string): SlugWatchlistEntry | null {
+  const compact = normalizedSlug.toLowerCase().replace(/[-_]/g, "");
+  for (const entry of WATCHLIST_ENTRIES) {
+    if (!entry.pattern) continue;
+    if (
+      normalizedSlug === entry.pattern ||
+      compact === entry.pattern ||
+      normalizedSlug.startsWith(`${entry.pattern}-`) ||
+      normalizedSlug.startsWith(`${entry.pattern}_`) ||
+      normalizedSlug.endsWith(`-${entry.pattern}`) ||
+      normalizedSlug.endsWith(`_${entry.pattern}`)
+    ) {
+      return entry;
+    }
+  }
+  return null;
+}
 
 export type SlugValidationResult =
   | { valid: true; normalized: string }
@@ -37,6 +67,23 @@ export function validateSlugSyntax(
     };
   }
 
+  const normalized = trimmed.toLowerCase();
+  if (normalized.startsWith("xn--")) {
+    return {
+      valid: false,
+      code: "HOMOGLYPH_REJECTED",
+      message: "Punycode-style handles (xn--) are not allowed.",
+    };
+  }
+
+  if (REPEATED_SEPARATOR_REGEX.test(normalized)) {
+    return {
+      valid: false,
+      code: "INVALID_FORMAT",
+      message: "Handle cannot contain consecutive hyphens or underscores.",
+    };
+  }
+
   const env = getEnv();
   const effectiveBounds = bounds ?? {
     minLength: env.SLUG_MIN_LENGTH,
@@ -44,7 +91,6 @@ export function validateSlugSyntax(
   };
   const regex = buildAsciiSlugRegex(effectiveBounds);
 
-  const normalized = trimmed.toLowerCase();
   if (!regex.test(normalized)) {
     return {
       valid: false,
@@ -58,7 +104,7 @@ export function validateSlugSyntax(
 
 export async function checkSlugAvailability(
   rawSlug: string,
-  options: { excludeProfileId?: string; db?: Database } = {}
+  options: { excludeProfileId?: string; db?: Pick<Database, "select"> } = {}
 ): Promise<SlugValidationResult> {
   const syntax = validateSlugSyntax(rawSlug);
   if (!syntax.valid) {

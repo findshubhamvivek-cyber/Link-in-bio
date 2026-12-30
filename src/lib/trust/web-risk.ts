@@ -101,30 +101,40 @@ export async function scanOutboundUrl(
     }
     requestUrl.searchParams.set("uri", normalizedUrl);
 
-    const response = await fetcher(requestUrl.toString(), {
-      method: "GET",
-      headers: {
-        "X-Goog-Api-Key": apiKey,
-        Accept: "application/json",
-      },
-    });
+    try {
+      const response = await fetcher(requestUrl.toString(), {
+        method: "GET",
+        headers: {
+          "X-Goog-Api-Key": apiKey,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(env.WEB_RISK_TIMEOUT_MS),
+      });
 
-    if (response.ok) {
-      const body = (await response.json()) as {
-        threat?: { threatTypes?: string[] };
-      };
-      threatTypes = Array.isArray(body.threat?.threatTypes) ? body.threat.threatTypes : [];
-      verdict = mapThreatTypesToVerdict(threatTypes);
-    } else {
-      logger.error(
-        { status: response.status, urlHash },
-        "Google Web Risk API lookup returned non-OK status"
-      );
+      if (response.ok) {
+        const body = (await response.json()) as {
+          threat?: { threatTypes?: string[] };
+        };
+        threatTypes = Array.isArray(body.threat?.threatTypes) ? body.threat.threatTypes : [];
+        verdict = mapThreatTypesToVerdict(threatTypes);
+      } else {
+        logger.error(
+          { status: response.status, urlHash },
+          "Google Web Risk API lookup returned non-OK status"
+        );
+        verdict = "UNKNOWN";
+      }
+    } catch (error) {
+      logger.error({ err: error, urlHash }, "Google Web Risk API request failed or timed out");
       verdict = "UNKNOWN";
     }
   }
 
-  const expiresAt = new Date(now.getTime() + cacheTtlSeconds * 1000);
+  const effectiveTtlSeconds =
+    verdict === "UNKNOWN"
+      ? Math.min(cacheTtlSeconds, env.WEB_RISK_UNKNOWN_CACHE_TTL_SECONDS)
+      : cacheTtlSeconds;
+  const expiresAt = new Date(now.getTime() + effectiveTtlSeconds * 1000);
 
   await db
     .insert(linkScans)

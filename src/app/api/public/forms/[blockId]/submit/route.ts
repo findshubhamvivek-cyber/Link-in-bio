@@ -4,15 +4,29 @@ import { z } from "zod";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
 import { blocks, formSubmissions, profiles, users, workspaces } from "@/db/schema";
+import {
+  isBlockContainerPubliclyVisible,
+  readBoundedTextBody,
+} from "@/lib/blocks/public-access";
 import { sendEmail } from "@/lib/email";
 import { validateFormSubmissionAgainstSchema } from "@/lib/forms/csv";
 import { logger } from "@/lib/logger";
 import { migrateBlockData, type FormBlockData } from "@/lib/schemas/bio";
-import { isBlockWithinScheduleWindow } from "@/lib/scheduling/schedule-purge";
 import { extractClientIp, hashIpDaily } from "@/lib/trust/crypto";
+import { isDisposableEmail } from "@/lib/trust/disposable-email";
 import { checkRateLimit } from "@/lib/trust/rate-limit";
 import { verifyTurnstileToken } from "@/lib/trust/turnstile";
 import { isWorkspaceFullAccess } from "@/server/trpc/routers/workspace";
+import { enqueueEspLeadSync } from "@/worker/queues";
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
 
 const submitBodySchema = z.object({
   answers: z.record(z.string().max(64), z.union([z.string(), z.boolean(), z.number()])),
@@ -26,7 +40,12 @@ const UUID_REGEX =
 export async function handlePublicFormSubmit(
   request: Request,
   blockId: string,
-  options: { db?: Database; skipRateLimit?: boolean; now?: Date } = {}
+  options: {
+    db?: Database;
+    skipRateLimit?: boolean;
+    now?: Date;
+    enqueueEspSync?: (submissionId: string) => Promise<void>;
+  } = {}
 ): Promise<Response> {
   const noStoreHeaders = { "Cache-Control": "private, no-store" };
 
@@ -37,9 +56,18 @@ export async function handlePublicFormSubmit(
     );
   }
 
+  const env = getEnv();
+  const bounded = await readBoundedTextBody(request, env.WEBHOOK_MAX_BODY_BYTES);
+  if (!bounded.ok) {
+    return NextResponse.json(
+      { error: "Form submission payload is too large." },
+      { status: 413, headers: noStoreHeaders }
+    );
+  }
+
   let rawBody: unknown;
   try {
-    rawBody = await request.json();
+    rawBody = JSON.parse(bounded.text);
   } catch {
     return NextResponse.json(
       { error: "Invalid JSON payload." },
@@ -63,7 +91,6 @@ export async function handlePublicFormSubmit(
     );
   }
 
-  const env = getEnv();
   const db = options.db ?? getDb();
   const now = options.now ?? new Date();
   const clientIp = extractClientIp(request.headers);
@@ -103,6 +130,8 @@ export async function handlePublicFormSubmit(
       profile: profiles,
       workspace: workspaces,
       ownerEmail: users.email,
+      ownerEmailBouncedAt: users.emailBouncedAt,
+      ownerDeletedAt: users.deletedAt,
     })
     .from(blocks)
     .innerJoin(profiles, eq(profiles.id, blocks.profileId))
@@ -120,10 +149,11 @@ export async function handlePublicFormSubmit(
 
   if (
     !record ||
+    record.ownerDeletedAt ||
     record.profile.isSuspended ||
     record.workspace.subscriptionStatus === "PROSPECT" ||
     !isWorkspaceFullAccess(record.workspace, now) ||
-    !isBlockWithinScheduleWindow(record.block, now)
+    !(await isBlockContainerPubliclyVisible(db, record.block, now))
   ) {
     return NextResponse.json(
       { error: "Form is currently unavailable." },
@@ -136,6 +166,13 @@ export async function handlePublicFormSubmit(
   if (!validated.ok) {
     return NextResponse.json(
       { error: validated.message },
+      { status: 400, headers: noStoreHeaders }
+    );
+  }
+
+  if (validated.data.email && (await isDisposableEmail(validated.data.email, db))) {
+    return NextResponse.json(
+      { error: "Disposable email addresses are not accepted." },
       { status: 400, headers: noStoreHeaders }
     );
   }
@@ -153,21 +190,26 @@ export async function handlePublicFormSubmit(
     })
     .returning({ id: formSubmissions.id });
 
-  if (formConfig.notifyCreatorEmail && record.ownerEmail) {
+  const enqueueEsp = options.enqueueEspSync ?? enqueueEspLeadSync;
+  enqueueEsp(inserted.id).catch((err) => {
+    logger.warn({ err, submissionId: inserted.id }, "Failed to enqueue ESP sync for form submission");
+  });
+
+  if (formConfig.notifyCreatorEmail && record.ownerEmail && !record.ownerEmailBouncedAt) {
     const lines = formConfig.fields.map(
       (f) => `${f.label}: ${validated.data.answers[f.id] ?? "-"}`
     );
+    const safeSlug = escapeHtml(record.profile.slug);
     sendEmail({
       to: record.ownerEmail,
       subject: `New form response on @${record.profile.slug} (${record.block.title || "Lead Form"})`,
       text: `You received a new response on ${env.APP_NAME}.\n\n${lines.join("\n")}\n\nView all responses in Studio: ${env.APP_URL}/dashboard`,
-      html: `<p>You received a new response on <strong>@${record.profile.slug}</strong>.</p><ul>${formConfig.fields
+      html: `<p>You received a new response on <strong>@${safeSlug}</strong>.</p><ul>${formConfig.fields
         .map(
           (f) =>
-            `<li><strong>${f.label}:</strong> ${String(validated.data.answers[f.id] ?? "-")
-              .replaceAll("&", "&amp;")
-              .replaceAll("<", "&lt;")
-              .replaceAll(">", "&gt;")}</li>`
+            `<li><strong>${escapeHtml(f.label)}:</strong> ${escapeHtml(
+              String(validated.data.answers[f.id] ?? "-")
+            )}</li>`
         )
         .join("")}</ul>`,
       idempotencyKey: `form-sub:${inserted.id}`,

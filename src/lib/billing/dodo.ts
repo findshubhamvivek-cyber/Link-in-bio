@@ -74,7 +74,7 @@ export function verifyStandardWebhookSignature(input: VerifyStandardWebhookInput
   }
 
   const nowSeconds = Math.floor((input.now ?? new Date()).getTime() / 1000);
-  const tolerance = input.toleranceSeconds ?? 300;
+  const tolerance = input.toleranceSeconds ?? getEnv().WEBHOOK_SIGNATURE_TOLERANCE_SECONDS;
   if (Math.abs(nowSeconds - parsedTs) > tolerance) {
     return false;
   }
@@ -227,6 +227,7 @@ export async function createDodoCheckoutSession(
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(env.DODO_API_TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -270,6 +271,7 @@ export async function fetchDodoSubscription(
         Authorization: `Bearer ${apiKey}`,
         Accept: "application/json",
       },
+      signal: AbortSignal.timeout(env.DODO_API_TIMEOUT_MS),
     }
   );
 
@@ -280,6 +282,45 @@ export async function fetchDodoSubscription(
 
   const raw = (await response.json()) as Record<string, unknown>;
   return parseDodoSubscriptionPayload(raw);
+}
+
+export async function cancelDodoSubscription(
+  subscriptionId: string,
+  options: DodoApiClientOptions = {}
+): Promise<{ cancelled: boolean }> {
+  const env = getEnv();
+  const apiKey = options.apiKey ?? env.DODO_API_KEY;
+  if (!apiKey) {
+    throw new Error("DODO_API_KEY is not configured.");
+  }
+
+  const baseUrl = (options.apiBaseUrl ?? env.DODO_API_BASE_URL).replace(/\/$/, "");
+  const fetcher = options.fetcher ?? fetch;
+
+  const response = await fetcher(
+    `${baseUrl}/subscriptions/${encodeURIComponent(subscriptionId)}`,
+    {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ status: "cancelled" }),
+      signal: AbortSignal.timeout(env.DODO_API_TIMEOUT_MS),
+    }
+  );
+
+  if (response.status === 404) {
+    return { cancelled: true };
+  }
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    throw new Error(`Dodo subscription cancel failed (HTTP ${response.status}): ${errorText}`);
+  }
+
+  return { cancelled: true };
 }
 
 export async function createDodoCustomerPortalSession(
@@ -304,6 +345,7 @@ export async function createDodoCustomerPortalSession(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({}),
+      signal: AbortSignal.timeout(env.DODO_API_TIMEOUT_MS),
     }
   );
 

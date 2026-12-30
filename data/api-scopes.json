@@ -1,0 +1,65 @@
+[
+  {
+    "id": "workspace:read",
+    "label": "Workspace (Read)",
+    "description": "Read workspace plan, billing status, limits, and profile counts.",
+    "category": "workspace",
+    "access": "read"
+  },
+  {
+    "id": "profiles:read",
+    "label": "Profiles (Read)",
+    "description": "List and inspect bio profiles, settings, and tabs.",
+    "category": "profiles",
+    "access": "read"
+  },
+  {
+    "id": "profiles:write",
+    "label": "Profiles (Write)",
+    "description": "Create, update, and delete bio profiles.",
+    "category": "profiles",
+    "access": "write"
+  },
+  {
+    "id": "blocks:read",
+    "label": "Blocks (Read)",
+    "description": "List blocks and folders on your profiles (gate secrets redacted).",
+    "category": "blocks",
+    "access": "read"
+  },
+  {
+    "id": "blocks:write",
+    "label": "Blocks (Write)",
+    "description": "Create, update, reorder, and soft-delete blocks.",
+    "category": "blocks",
+    "access": "write"
+  },
+  {
+    "id": "shortlinks:read",
+    "label": "Shortlinks (Read)",
+    "description": "List branded shortlinks and redirect URLs.",
+    "category": "shortlinks",
+    "access": "read"
+  },
+  {
+    "id": "shortlinks:write",
+    "label": "Shortlinks (Write)",
+    "description": "Create, update, and delete branded shortlinks.",
+    "category": "shortlinks",
+    "access": "write"
+  },
+  {
+    "id": "forms:read",
+    "label": "Form Submissions (Read)",
+    "description": "List captured form and lead-gate submissions.",
+    "category": "forms",
+    "access": "read"
+  },
+  {
+    "id": "analytics:read",
+    "label": "Analytics (Read)",
+    "description": "Read timezone-aware profile view, click, shortlink, and QR metrics.",
+    "category": "analytics",
+    "access": "read"
+  }
+]

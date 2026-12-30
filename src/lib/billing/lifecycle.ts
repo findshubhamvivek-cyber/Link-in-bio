@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
 import {
@@ -50,7 +50,7 @@ export function isWithinUserSendWindow(
   targetHour?: number
 ): boolean {
   const hour = targetHour ?? getEnv().REMINDER_TARGET_LOCAL_HOUR;
-  return getLocalHourInTimezone(timezone, now) === hour;
+  return getLocalHourInTimezone(timezone, now) >= hour;
 }
 
 export interface SelectedMilestone {
@@ -316,6 +316,17 @@ async function deliverNotificationRow(input: {
         },
         "ALERT: Reminder notification exceeded max attempts and moved to FAILED"
       );
+      if (env.ADMIN_ALERT_EMAIL) {
+        void input
+          .sendEmailFn({
+            to: env.ADMIN_ALERT_EMAIL,
+            subject: `[${env.APP_NAME} ALERT] Reminder email permanently failed (${input.milestone})`,
+            text: `Notification ${input.notificationId} for workspace ${input.workspace.id} (${input.milestone}) failed after ${nextAttempts} attempts: ${message.slice(0, 300)}`,
+            html: `<p>Notification <code>${input.notificationId}</code> for workspace <code>${input.workspace.id}</code> (<code>${input.milestone}</code>) failed after ${nextAttempts} attempts.</p>`,
+            idempotencyKey: `reminder-failed-alert:${input.notificationId}`,
+          })
+          .catch(() => undefined);
+      }
     }
 
     return failed ? "FAILED" : "PENDING";
@@ -360,7 +371,7 @@ export async function runEntitlementLifecycle(
     failed: 0,
   };
 
-  let offset = 0;
+  let lastWorkspaceId: string | null = null;
 
   while (true) {
     const batch = await db
@@ -377,18 +388,24 @@ export async function runEntitlementLifecycle(
       })
       .from(workspaces)
       .innerJoin(users, eq(users.id, workspaces.ownerId))
-      .where(and(ne(workspaces.subscriptionStatus, "PROSPECT"), isNull(users.deletedAt)))
-      .orderBy(asc(workspaces.accessExpiresAt))
-      .limit(batchSize)
-      .offset(offset);
+      .where(
+        lastWorkspaceId
+          ? and(
+              ne(workspaces.subscriptionStatus, "PROSPECT"),
+              isNull(users.deletedAt),
+              gt(workspaces.id, lastWorkspaceId)
+            )
+          : and(ne(workspaces.subscriptionStatus, "PROSPECT"), isNull(users.deletedAt))
+      )
+      .orderBy(asc(workspaces.id))
+      .limit(batchSize);
 
     if (batch.length === 0) {
       break;
     }
 
-    offset += batch.length;
-
     for (const row of batch) {
+      lastWorkspaceId = row.workspace.id;
       result.scanned += 1;
       let ws = row.workspace;
 

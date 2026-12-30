@@ -58,6 +58,11 @@ export interface QrStyleCatalog {
     frameStyle: QrFrameStyle;
     frameLabel: string;
   };
+  pngExport: {
+    minWidth: number;
+    maxWidth: number;
+    defaultWidth: number;
+  };
 }
 
 export function getQrStyleCatalog(): QrStyleCatalog {

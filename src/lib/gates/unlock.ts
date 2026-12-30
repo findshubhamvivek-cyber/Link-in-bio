@@ -1,11 +1,12 @@
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
-import { blocks, formSubmissions, profiles, uploads, workspaces } from "@/db/schema";
-import { isBlockWithinScheduleWindow } from "@/lib/scheduling/schedule-purge";
+import { blocks, formSubmissions, profiles, uploads, users, workspaces } from "@/db/schema";
+import { isBlockContainerPubliclyVisible, readBoundedTextBody } from "@/lib/blocks/public-access";
+import { logger } from "@/lib/logger";
 import {
   blockGateConfigSchema,
   type BlockGateConfig,
@@ -16,34 +17,49 @@ import {
   isPrivateFileStorageConfigured,
 } from "@/lib/storage/s3";
 import { extractClientIp, hashIpDaily } from "@/lib/trust/crypto";
+import { isDisposableEmail } from "@/lib/trust/disposable-email";
 import { checkRateLimit } from "@/lib/trust/rate-limit";
 import { isWorkspaceFullAccess } from "@/server/trpc/routers/workspace";
+import { enqueueEspLeadSync } from "@/worker/queues";
 
 const SCRYPT_KEYLEN = 64;
+const MAX_PLAUSIBLE_AGE = 120;
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DOB_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-export function hashGatePassword(plainPassword: string): string {
+function deriveScryptAsync(password: string, salt: string, keylen: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scryptCb(password, salt, keylen, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+}
+
+export async function hashGatePassword(plainPassword: string): Promise<string> {
   const salt = randomBytes(16).toString("hex");
-  const derived = scryptSync(plainPassword, salt, SCRYPT_KEYLEN).toString("hex");
+  const derived = (await deriveScryptAsync(plainPassword, salt, SCRYPT_KEYLEN)).toString("hex");
   return `scrypt$${salt}$${derived}`;
 }
 
-export function verifyGatePassword(
+export async function verifyGatePassword(
   plainPassword: string,
   storedHash: string | undefined | null
-): boolean {
+): Promise<boolean> {
   if (!storedHash || !plainPassword) return false;
   const parts = storedHash.split("$");
   if (parts.length !== 3 || parts[0] !== "scrypt") return false;
   const [, salt, expectedHex] = parts;
-  if (!salt || !expectedHex) return false;
+  if (!salt || !expectedHex || expectedHex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(expectedHex)) {
+    return false;
+  }
 
   try {
     const expectedBuf = Buffer.from(expectedHex, "hex");
-    const derivedBuf = scryptSync(plainPassword, salt, expectedBuf.length);
+    if (expectedBuf.length === 0) return false;
+    const derivedBuf = await deriveScryptAsync(plainPassword, salt, expectedBuf.length);
     if (derivedBuf.length !== expectedBuf.length) return false;
     return timingSafeEqual(derivedBuf, expectedBuf);
   } catch {
@@ -51,10 +67,10 @@ export function verifyGatePassword(
   }
 }
 
-export function buildStoredGateConfig(
+export async function buildStoredGateConfig(
   input: BlockGateInput | null | undefined,
   existing?: BlockGateConfig | null
-): BlockGateConfig | null {
+): Promise<BlockGateConfig | null> {
   if (!input || input.type === "none") {
     return null;
   }
@@ -70,7 +86,7 @@ export function buildStoredGateConfig(
           `Gate password must be at most ${env.GATE_MAX_PASSWORD_LENGTH} characters.`
         );
       }
-      passwordHash = hashGatePassword(trimmedPassword);
+      passwordHash = await hashGatePassword(trimmedPassword);
     } else if (existing?.type === "password" && existing.passwordHash) {
       passwordHash = existing.passwordHash;
     } else {
@@ -133,17 +149,21 @@ export function calculateAgeFromDob(dobIso: string, now: Date = new Date()): num
   if (currentMonth < month || (currentMonth === month && currentDay < day)) {
     age -= 1;
   }
+  if (age < 0 || age > MAX_PLAUSIBLE_AGE) {
+    return null;
+  }
   return age;
 }
 
 const unlockBodySchema = z.object({
   blockId: z.string().regex(UUID_REGEX, "Invalid block ID"),
-  password: z.string().max(256).optional(),
+  password: z.string().optional(),
   dob: z.string().max(20).optional(),
-  age: z.number().int().min(1).max(120).optional(),
+  age: z.number().int().min(1).max(MAX_PLAUSIBLE_AGE).optional(),
   confirmed: z.boolean().optional(),
   email: z.string().trim().max(160).optional(),
   name: z.string().trim().max(120).optional(),
+  _hp: z.string().max(200).optional(),
 });
 
 export type GateFileSigner = (input: {
@@ -159,13 +179,28 @@ export async function handlePublicGateUnlock(
     now?: Date;
     skipRateLimit?: boolean;
     signer?: GateFileSigner;
+    enqueueEspSync?: (submissionId: string) => Promise<void>;
   } = {}
 ): Promise<Response> {
   const noStoreHeaders = { "Cache-Control": "private, no-store" };
+  const env = getEnv();
+
+  const bodyRead = await readBoundedTextBody(request, env.ANALYTICS_BEACON_MAX_BYTES * 4);
+  if (!bodyRead.ok) {
+    return NextResponse.json(
+      {
+        error:
+          bodyRead.reason === "too_large"
+            ? "Request payload too large."
+            : "Failed to read request payload.",
+      },
+      { status: bodyRead.reason === "too_large" ? 413 : 400, headers: noStoreHeaders }
+    );
+  }
 
   let rawBody: unknown;
   try {
-    rawBody = await request.json();
+    rawBody = JSON.parse(bodyRead.text);
   } catch {
     return NextResponse.json(
       { error: "Invalid JSON payload." },
@@ -181,7 +216,13 @@ export async function handlePublicGateUnlock(
     );
   }
 
-  const env = getEnv();
+  if (parsed.data._hp && parsed.data._hp.trim().length > 0) {
+    return NextResponse.json(
+      { error: "Access denied." },
+      { status: 403, headers: noStoreHeaders }
+    );
+  }
+
   const db = options.db ?? getDb();
   const now = options.now ?? new Date();
   const clientIp = extractClientIp(request.headers);
@@ -207,10 +248,12 @@ export async function handlePublicGateUnlock(
       block: blocks,
       profile: profiles,
       workspace: workspaces,
+      ownerDeletedAt: users.deletedAt,
     })
     .from(blocks)
     .innerJoin(profiles, eq(profiles.id, blocks.profileId))
     .innerJoin(workspaces, eq(workspaces.id, profiles.workspaceId))
+    .innerJoin(users, eq(users.id, workspaces.ownerId))
     .where(
       and(
         eq(blocks.id, parsed.data.blockId),
@@ -222,10 +265,11 @@ export async function handlePublicGateUnlock(
 
   if (
     !record ||
+    record.ownerDeletedAt !== null ||
     record.profile.isSuspended ||
     record.workspace.subscriptionStatus === "PROSPECT" ||
     !isWorkspaceFullAccess(record.workspace, now) ||
-    !isBlockWithinScheduleWindow(record.block, now)
+    !(await isBlockContainerPubliclyVisible(db, record.block, now))
   ) {
     return NextResponse.json(
       { error: "This content is currently unavailable." },
@@ -248,7 +292,7 @@ export async function handlePublicGateUnlock(
     if (
       candidate.length === 0 ||
       candidate.length > env.GATE_MAX_PASSWORD_LENGTH ||
-      !verifyGatePassword(candidate, gate.passwordHash)
+      !(await verifyGatePassword(candidate, gate.passwordHash))
     ) {
       return NextResponse.json(
         { error: "Incorrect password. Please try again." },
@@ -284,6 +328,12 @@ export async function handlePublicGateUnlock(
         { status: 400, headers: noStoreHeaders }
       );
     }
+    if (await isDisposableEmail(email, db)) {
+      return NextResponse.json(
+        { error: "Disposable email addresses are not accepted." },
+        { status: 400, headers: noStoreHeaders }
+      );
+    }
     if (gate.requireName && name.length === 0) {
       return NextResponse.json(
         { error: "Please enter your name to unlock." },
@@ -291,15 +341,28 @@ export async function handlePublicGateUnlock(
       );
     }
 
-    await db.insert(formSubmissions).values({
-      profileId: record.profile.id,
-      blockId: record.block.id,
-      workspaceId: record.workspace.id,
-      email,
-      answers: name ? { email, name } : { email },
-      sourceType: "LEAD_GATE",
-      submitterIpHash: ipHash,
-    });
+    const [insertedLead] = await db
+      .insert(formSubmissions)
+      .values({
+        profileId: record.profile.id,
+        blockId: record.block.id,
+        workspaceId: record.workspace.id,
+        email,
+        answers: name ? { email, name } : { email },
+        sourceType: "LEAD_GATE",
+        submitterIpHash: ipHash,
+      })
+      .returning({ id: formSubmissions.id });
+
+    if (insertedLead) {
+      const enqueueEsp = options.enqueueEspSync ?? enqueueEspLeadSync;
+      enqueueEsp(insertedLead.id).catch((err) => {
+        logger.warn(
+          { err, submissionId: insertedLead.id },
+          "Failed to enqueue ESP sync for lead gate submission"
+        );
+      });
+    }
   }
 
   // Resolve unlocked destination (LINK URL or 60s signed R2 URL for FILE_DOWNLOAD)

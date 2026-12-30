@@ -20,14 +20,11 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   ArrowDown,
   ArrowUp,
-  CalendarClock,
   Eye,
   EyeOff,
-  Folder,
   GripVertical,
   ImagePlus,
   Inbox,
-  Lock,
   Pencil,
   Plus,
   Save,
@@ -46,6 +43,7 @@ import type {
   AnnounceBlockData,
   BlockGateInput,
   BlockType,
+  CalendarBlockData,
   CountdownBlockData,
   CustomStyles,
   DividerBlockData,
@@ -58,16 +56,26 @@ import type {
   MarqueeBlockData,
   MediaBlockData,
   QuoteBlockData,
+  ResumeBlockData,
   SocialsBlockData,
   TestimonialsBlockData,
   TextBlockData,
   ThemeConfig,
   TimelineBlockData,
-  ResumeBlockData,
-  CalendarBlockData,
 } from "@/lib/schemas/bio";
 import type { StudioBlock, StudioProfileTab, StudioUploadConfig } from "./types";
-import { V1_NEW_BLOCK_TYPES, V1BlockComposer } from "./v1-block-composer";
+import {
+  buildInitialV1Draft,
+  createInitialScheduleGateDraft,
+  resolveScheduleAndGateSubmission,
+  ScheduleAndGateControls,
+  serializeV1Draft,
+  V1_NEW_BLOCK_TYPES,
+  V1BlockComposer,
+  V1BlockFields,
+  type ScheduleGateDraft,
+  type V1BlockDraft,
+} from "./v1-block-composer";
 
 const BLOCK_CATEGORIES = [
   { id: "essentials", label: "Essentials" },
@@ -77,22 +85,6 @@ const BLOCK_CATEGORIES = [
 ] as const;
 
 const GATEABLE_TYPES = new Set<BlockType>(["LINK", "FILE_DOWNLOAD"]);
-
-function toDatetimeLocalValue(value: Date | string | null | undefined): string {
-  if (!value) return "";
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function fromDatetimeLocalValue(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const parsed = new Date(trimmed);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return parsed.toISOString();
-}
 
 function formatGateBadgeText(gate: NonNullable<StudioBlock["gate"]>): string {
   if (gate.type === "password") return "Password gate";
@@ -173,6 +165,9 @@ interface BlockEditFormProps {
   onCancel: () => void;
   onSave: (payload: UpdateBlockPayload) => Promise<void>;
   onUploadThumbnail?: (file: File) => Promise<{ uploadId: string; publicUrl: string }>;
+  onUploadPrivateFile?: (
+    file: File
+  ) => Promise<{ uploadId: string; filename: string; size: number; mime: string }>;
 }
 
 function BlockEditForm({
@@ -188,6 +183,7 @@ function BlockEditForm({
   onCancel,
   onSave,
   onUploadThumbnail,
+  onUploadPrivateFile,
 }: BlockEditFormProps) {
   const [title, setTitle] = useState(block.title);
   const [url, setUrl] = useState(block.url ?? "");
@@ -199,7 +195,7 @@ function BlockEditForm({
   );
   const [thumbUploading, setThumbUploading] = useState(false);
 
-  // Type-specific fields
+  // Classic type-specific fields
   const linkData = block.type === "LINK" ? (block.data as LinkBlockData) : null;
   const [subtitle, setSubtitle] = useState(linkData?.subtitle ?? "");
   const [badge, setBadge] = useState(linkData?.badge ?? "");
@@ -226,6 +222,11 @@ function BlockEditForm({
   const [folderDesc, setFolderDesc] = useState(folderData?.description ?? "");
   const [folderOpen, setFolderOpen] = useState(folderData?.defaultOpen ?? false);
 
+  // v1.1 type-specific fields (all 12 v1.1 block types)
+  const isV1Block = V1_NEW_BLOCK_TYPES.has(block.type);
+  const [v1Draft, setV1Draft] = useState<V1BlockDraft>(() => buildInitialV1Draft(block));
+  const [fileUploading, setFileUploading] = useState(false);
+
   // Optional per-block token overrides (strictly schema-bounded tokens, never raw CSS)
   const [enableCustomStyles, setEnableCustomStyles] = useState(Boolean(block.customStyles));
   const [customBg, setCustomBg] = useState(
@@ -241,30 +242,10 @@ function BlockEditForm({
     block.customStyles?.radius ?? ""
   );
 
-  // Schedule visibility state (local datetime inputs converted to UTC ISO on save)
-  const [publishAtLocal, setPublishAtLocal] = useState(() =>
-    toDatetimeLocalValue(block.publishAt)
-  );
-  const [unpublishAtLocal, setUnpublishAtLocal] = useState(() =>
-    toDatetimeLocalValue(block.unpublishAt)
-  );
-
-  // Content gate state (LINK and FILE_DOWNLOAD)
+  // Schedule visibility & access gate state
   const canGate = GATEABLE_TYPES.has(block.type);
-  const [gateType, setGateType] = useState<BlockGateInput["type"]>(
-    block.gate?.type ?? "none"
-  );
-  const [gatePassword, setGatePassword] = useState("");
-  const [gateHint, setGateHint] = useState(block.gate?.hint ?? "");
-  const [gateMinAge, setGateMinAge] = useState<number>(block.gate?.minAge ?? 18);
-  const [gateConfirmLabel, setGateConfirmLabel] = useState(
-    block.gate?.confirmLabel ?? "I confirm I want to view this content"
-  );
-  const [gateLeadPrompt, setGateLeadPrompt] = useState(
-    block.gate?.leadPrompt ?? "Enter your email to unlock"
-  );
-  const [gateRequireName, setGateRequireName] = useState(
-    Boolean(block.gate?.requireName)
+  const [scheduleGate, setScheduleGate] = useState<ScheduleGateDraft>(() =>
+    createInitialScheduleGateDraft(block)
   );
 
   const [localError, setLocalError] = useState<string | null>(null);
@@ -285,56 +266,54 @@ function BlockEditForm({
     }
   }
 
+  async function handlePrivateFileUpload(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !onUploadPrivateFile) return;
+    setFileUploading(true);
+    setLocalError(null);
+    try {
+      const uploaded = await onUploadPrivateFile(file);
+      setV1Draft((prev) => ({ ...prev, uploadedFile: uploaded }));
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : "File upload failed.");
+    } finally {
+      setFileUploading(false);
+    }
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setLocalError(null);
 
-    const publishAtIso = fromDatetimeLocalValue(publishAtLocal);
-    const unpublishAtIso = fromDatetimeLocalValue(unpublishAtLocal);
-    if (
-      publishAtIso &&
-      unpublishAtIso &&
-      new Date(unpublishAtIso).getTime() <= new Date(publishAtIso).getTime()
-    ) {
-      setLocalError("Unpublish time must be strictly after publish time.");
+    const resolvedTiming = resolveScheduleAndGateSubmission(scheduleGate, {
+      canGate,
+      hasExistingPassword: Boolean(block.gate?.hasPassword),
+      isEditMode: true,
+    });
+    if (!resolvedTiming.ok) {
+      setLocalError(resolvedTiming.error);
       return;
     }
 
-    let gateConfig: BlockGateInput | undefined;
-    if (canGate) {
-      if (gateType === "none") {
-        gateConfig = { type: "none" };
-      } else if (gateType === "password") {
-        if (!gatePassword && !block.gate?.hasPassword) {
-          setLocalError("Enter a password to enable a password gate.");
-          return;
-        }
-        gateConfig = {
-          type: "password",
-          password: gatePassword || undefined,
-          hint: gateHint.trim() || undefined,
-        };
-      } else if (gateType === "age") {
-        gateConfig = {
-          type: "age",
-          minAge: Math.min(25, Math.max(13, Number(gateMinAge) || 18)),
-        };
-      } else if (gateType === "confirmation") {
-        gateConfig = {
-          type: "confirmation",
-          confirmLabel: gateConfirmLabel.trim() || undefined,
-        };
-      } else {
-        gateConfig = {
-          type: "lead",
-          leadPrompt: gateLeadPrompt.trim() || undefined,
-          requireName: gateRequireName,
-        };
-      }
-    }
-
     let data: unknown = block.data;
-    if (block.type === "LINK") {
+    let nextLayout = block.type === "LINK" ? layout : block.layout;
+    let nextFileUploadId: string | null | undefined;
+
+    if (isV1Block) {
+      const serialized = serializeV1Draft(block.type, v1Draft, block);
+      if (!serialized.ok) {
+        setLocalError(serialized.error);
+        return;
+      }
+      data = serialized.data;
+      if (block.type === "ANNOUNCE" || block.type === "INSTAGRAM") {
+        nextLayout = serialized.layout;
+      }
+      if (block.type === "FILE_DOWNLOAD") {
+        nextFileUploadId = serialized.fileUploadId;
+      }
+    } else if (block.type === "LINK") {
       data = {
         v: 1,
         subtitle: subtitle.trim() || undefined,
@@ -384,14 +363,15 @@ function BlockEditForm({
         tabId: tabId || null,
         title: title.trim(),
         url: block.type === "LINK" ? url.trim() : block.url,
-        layout: block.type === "LINK" ? layout : block.layout,
+        layout: nextLayout,
         thumbnailUploadId: block.type === "LINK" ? thumbnailUploadId : undefined,
+        fileUploadId: block.type === "FILE_DOWNLOAD" ? nextFileUploadId : undefined,
         parentFolderId: block.type === "FOLDER" ? null : parentFolderId || null,
         data,
         customStyles,
-        publishAt: publishAtIso,
-        unpublishAt: unpublishAtIso,
-        gateConfig,
+        publishAt: resolvedTiming.publishAt,
+        unpublishAt: resolvedTiming.unpublishAt,
+        gateConfig: resolvedTiming.gateConfig,
       });
       onCancel();
     } catch (error) {
@@ -404,13 +384,23 @@ function BlockEditForm({
       onSubmit={handleSubmit}
       className="mt-3 space-y-3 border-t border-[var(--color-border)] pt-3"
     >
-      {V1_NEW_BLOCK_TYPES.has(block.type) ? (
-        <div className="space-y-2">
+      {isV1Block ? (
+        <div className="space-y-3">
           <Input
             placeholder="Block heading"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             maxLength={160}
+          />
+          <V1BlockFields
+            blockType={block.type}
+            draft={v1Draft}
+            uploadConfig={uploadConfig}
+            fileUploading={fileUploading}
+            onPatch={(patch) => setV1Draft((prev) => ({ ...prev, ...patch }))}
+            onPrivateFilePick={
+              onUploadPrivateFile ? (e) => void handlePrivateFileUpload(e) : undefined
+            }
           />
         </div>
       ) : null}
@@ -739,168 +729,14 @@ function BlockEditForm({
         </div>
       ) : null}
 
-      <details
-        open={Boolean(block.publishAt || block.unpublishAt)}
-        className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
-      >
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-semibold">
-          <span className="inline-flex items-center gap-1.5">
-            <CalendarClock className="h-3.5 w-3.5 text-[var(--color-brand)]" />
-            Schedule visibility
-          </span>
-          <span className="text-[11px] font-medium text-[var(--color-ink-secondary)]">
-            {publishAtLocal || unpublishAtLocal ? "Window active" : "Always visible"}
-          </span>
-        </summary>
-        <div className="mt-3 space-y-2.5">
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            <label className="space-y-1 text-[11px] font-medium text-[var(--color-ink-secondary)]">
-              <span>Publish at (local time)</span>
-              <input
-                type="datetime-local"
-                aria-label="Publish at"
-                value={publishAtLocal}
-                onChange={(e) => setPublishAtLocal(e.target.value)}
-                className="h-10 w-full rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-2.5 text-xs text-[var(--color-ink)]"
-              />
-            </label>
-            <label className="space-y-1 text-[11px] font-medium text-[var(--color-ink-secondary)]">
-              <span>Unpublish at (local time)</span>
-              <input
-                type="datetime-local"
-                aria-label="Unpublish at"
-                value={unpublishAtLocal}
-                onChange={(e) => setUnpublishAtLocal(e.target.value)}
-                className="h-10 w-full rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-2.5 text-xs text-[var(--color-ink)]"
-              />
-            </label>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[11px] text-[var(--color-ink-secondary)]">
-              Automatically reveals or hides this block on schedule and refreshes edge cache.
-            </p>
-            {publishAtLocal || unpublishAtLocal ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setPublishAtLocal("");
-                  setUnpublishAtLocal("");
-                }}
-                className="text-[11px] font-semibold text-[var(--color-danger)] hover:underline cursor-pointer"
-              >
-                Clear schedule
-              </button>
-            ) : null}
-          </div>
-        </div>
-      </details>
-
-      {canGate ? (
-        <details
-          open={Boolean(block.gate)}
-          className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
-        >
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-semibold">
-            <span className="inline-flex items-center gap-1.5">
-              <Lock className="h-3.5 w-3.5 text-[var(--color-brand)]" />
-              Access gate
-            </span>
-            <span className="text-[11px] font-medium text-[var(--color-ink-secondary)]">
-              {gateType === "none" ? "Public" : `${gateType} gate`}
-            </span>
-          </summary>
-          <div className="mt-3 space-y-2.5">
-            <label className="block space-y-1 text-[11px] font-medium text-[var(--color-ink-secondary)]">
-              <span>Gate type</span>
-              <select
-                aria-label="Access gate type"
-                value={gateType}
-                onChange={(e) => setGateType(e.target.value as BlockGateInput["type"])}
-                className="h-10 w-full rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-2.5 text-xs text-[var(--color-ink)]"
-              >
-                <option value="none">No gate (open immediately)</option>
-                <option value="password">Password protected</option>
-                <option value="age">Age verification</option>
-                <option value="confirmation">Sensitive / confirmation prompt</option>
-                <option value="lead">Email lead capture unlock</option>
-              </select>
-            </label>
-
-            {gateType === "password" ? (
-              <div className="grid gap-2.5 sm:grid-cols-2">
-                <Input
-                  type="password"
-                  aria-label="Gate password"
-                  placeholder={
-                    block.gate?.hasPassword
-                      ? "Leave blank to keep existing password"
-                      : "Set unlock password"
-                  }
-                  value={gatePassword}
-                  onChange={(e) => setGatePassword(e.target.value)}
-                />
-                <Input
-                  aria-label="Password hint"
-                  placeholder="Optional hint for visitors"
-                  maxLength={120}
-                  value={gateHint}
-                  onChange={(e) => setGateHint(e.target.value)}
-                />
-              </div>
-            ) : null}
-
-            {gateType === "age" ? (
-              <label className="block space-y-1 text-[11px] font-medium text-[var(--color-ink-secondary)]">
-                <span>Minimum age (13–25)</span>
-                <Input
-                  type="number"
-                  aria-label="Minimum age"
-                  min={13}
-                  max={25}
-                  value={gateMinAge}
-                  onChange={(e) => setGateMinAge(Number(e.target.value))}
-                />
-              </label>
-            ) : null}
-
-            {gateType === "confirmation" ? (
-              <Input
-                aria-label="Confirmation prompt"
-                placeholder="Confirmation prompt text"
-                maxLength={120}
-                value={gateConfirmLabel}
-                onChange={(e) => setGateConfirmLabel(e.target.value)}
-              />
-            ) : null}
-
-            {gateType === "lead" ? (
-              <div className="space-y-2">
-                <Input
-                  aria-label="Lead gate prompt"
-                  placeholder="Prompt shown above email field"
-                  maxLength={160}
-                  value={gateLeadPrompt}
-                  onChange={(e) => setGateLeadPrompt(e.target.value)}
-                />
-                <label className="flex items-center gap-2 text-xs font-medium">
-                  <input
-                    type="checkbox"
-                    checked={gateRequireName}
-                    onChange={(e) => setGateRequireName(e.target.checked)}
-                    className="h-4 w-4 accent-[var(--color-brand)]"
-                  />
-                  Also require visitor name before unlocking
-                </label>
-              </div>
-            ) : null}
-
-            <p className="text-[11px] text-[var(--color-ink-secondary)]">
-              Verified server-side. Destination URLs and private downloads stay hidden from page
-              HTML until unlocked.
-            </p>
-          </div>
-        </details>
-      ) : null}
+      <ScheduleAndGateControls
+        draft={scheduleGate}
+        canGate={canGate}
+        hasExistingPassword={Boolean(block.gate?.hasPassword)}
+        defaultOpenSchedule={Boolean(block.publishAt || block.unpublishAt)}
+        defaultOpenGate={Boolean(block.gate)}
+        onChange={(patch) => setScheduleGate((prev) => ({ ...prev, ...patch }))}
+      />
 
       {localError ? <p className="text-xs text-[var(--color-danger)]">{localError}</p> : null}
 
@@ -908,7 +744,7 @@ function BlockEditForm({
         <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
           Cancel
         </Button>
-        <Button type="submit" size="sm" disabled={isSaving}>
+        <Button type="submit" size="sm" disabled={isSaving || fileUploading}>
           <Save className="h-3.5 w-3.5" />
           {isSaving ? "Saving..." : "Save block"}
         </Button>
@@ -984,6 +820,9 @@ interface SortableBlockRowProps {
   onReorderChildren: (folderId: string, orderedIds: string[]) => Promise<void>;
   onQuickAddChild: (folderId: string) => void;
   onUploadThumbnail?: (file: File) => Promise<{ uploadId: string; publicUrl: string }>;
+  onUploadPrivateFile?: (
+    file: File
+  ) => Promise<{ uploadId: string; filename: string; size: number; mime: string }>;
 }
 
 function SortableBlockRow({
@@ -1012,6 +851,7 @@ function SortableBlockRow({
   onReorderChildren,
   onQuickAddChild,
   onUploadThumbnail,
+  onUploadPrivateFile,
 }: SortableBlockRowProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
     useSortable({ id: block.id });
@@ -1157,6 +997,7 @@ function SortableBlockRow({
           onCancel={() => onStartEdit(null)}
           onSave={onSaveEdit}
           onUploadThumbnail={onUploadThumbnail}
+          onUploadPrivateFile={onUploadPrivateFile}
         />
       ) : null}
 
@@ -1263,6 +1104,7 @@ function SortableBlockRow({
                         onCancel={() => onStartEdit(null)}
                         onSave={onSaveEdit}
                         onUploadThumbnail={onUploadThumbnail}
+                        onUploadPrivateFile={onUploadPrivateFile}
                       />
                     ) : null}
                   </div>
@@ -1326,6 +1168,9 @@ export function BlockEditorPanel({
   const [mediaUrl, setMediaUrl] = useState("");
   const [folderDesc, setFolderDesc] = useState("");
   const [folderDefaultOpen, setFolderDefaultOpen] = useState(false);
+  const [composerScheduleGate, setComposerScheduleGate] = useState<ScheduleGateDraft>(() =>
+    createInitialScheduleGateDraft()
+  );
   const [composerLocalError, setComposerLocalError] = useState<string | null>(null);
 
   const sensors = useSensors(
@@ -1378,6 +1223,15 @@ export function BlockEditorPanel({
     event.preventDefault();
     setComposerLocalError(null);
 
+    const resolvedTiming = resolveScheduleAndGateSubmission(composerScheduleGate, {
+      canGate: blockType === "LINK",
+      isEditMode: false,
+    });
+    if (!resolvedTiming.ok) {
+      setComposerLocalError(resolvedTiming.error);
+      return;
+    }
+
     const parentFolderId = blockType === "FOLDER" ? null : targetFolderId || null;
 
     let payload: CreateBlockPayload;
@@ -1396,6 +1250,9 @@ export function BlockEditorPanel({
           badge: badge.trim() || undefined,
           openInNewTab: true,
         },
+        publishAt: resolvedTiming.publishAt,
+        unpublishAt: resolvedTiming.unpublishAt,
+        gateConfig: resolvedTiming.gateConfig,
       };
     } else if (blockType === "SOCIALS") {
       const validItems = socialDrafts
@@ -1411,6 +1268,8 @@ export function BlockEditorPanel({
         type: "SOCIALS",
         title: title.trim() || "Socials",
         data: { v: 1, items: validItems },
+        publishAt: resolvedTiming.publishAt,
+        unpublishAt: resolvedTiming.unpublishAt,
       };
     } else if (blockType === "TEXT") {
       payload = {
@@ -1419,6 +1278,8 @@ export function BlockEditorPanel({
         type: "TEXT",
         title: title.trim(),
         data: { v: 1, body: textBody.trim(), align: textAlign },
+        publishAt: resolvedTiming.publishAt,
+        unpublishAt: resolvedTiming.unpublishAt,
       };
     } else if (blockType === "DIVIDER") {
       payload = {
@@ -1431,6 +1292,8 @@ export function BlockEditorPanel({
           style: dividerStyle,
           label: dividerStyle === "line" && dividerLabel.trim() ? dividerLabel.trim() : undefined,
         },
+        publishAt: resolvedTiming.publishAt,
+        unpublishAt: resolvedTiming.unpublishAt,
       };
     } else if (blockType === "MEDIA") {
       payload = {
@@ -1439,6 +1302,8 @@ export function BlockEditorPanel({
         type: "MEDIA",
         title: title.trim(),
         data: { v: 1, sourceUrl: mediaUrl.trim() },
+        publishAt: resolvedTiming.publishAt,
+        unpublishAt: resolvedTiming.unpublishAt,
       };
     } else {
       payload = {
@@ -1451,6 +1316,8 @@ export function BlockEditorPanel({
           defaultOpen: folderDefaultOpen,
           description: folderDesc.trim() || undefined,
         },
+        publishAt: resolvedTiming.publishAt,
+        unpublishAt: resolvedTiming.unpublishAt,
       };
     }
 
@@ -1467,6 +1334,7 @@ export function BlockEditorPanel({
       setMediaUrl("");
       setFolderDesc("");
       setFolderDefaultOpen(false);
+      setComposerScheduleGate(createInitialScheduleGateDraft());
     } catch {
       // Error surfaced via blockError prop
     }
@@ -1523,6 +1391,7 @@ export function BlockEditorPanel({
                 setSelectedCategory(cat.id);
                 const firstInCat = availableBlocks.find((b) => b.category === cat.id);
                 if (firstInCat) setBlockType(firstInCat.type);
+                setComposerScheduleGate(createInitialScheduleGateDraft());
                 setComposerLocalError(null);
               }}
               className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
@@ -1543,6 +1412,7 @@ export function BlockEditorPanel({
               type="button"
               onClick={() => {
                 setBlockType(entry.type);
+                setComposerScheduleGate(createInitialScheduleGateDraft());
                 setComposerLocalError(null);
               }}
               className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
@@ -1567,6 +1437,9 @@ export function BlockEditorPanel({
             key={blockType}
             blockType={blockType}
             tabId={selectedTabId}
+            folders={folders}
+            targetFolderId={targetFolderId}
+            onTargetFolderChange={setTargetFolderId}
             uploadConfig={uploadConfig}
             isCreating={isCreating}
             onSubmit={onCreateBlock}
@@ -1839,6 +1712,12 @@ export function BlockEditorPanel({
             </div>
           ) : null}
 
+          <ScheduleAndGateControls
+            draft={composerScheduleGate}
+            canGate={blockType === "LINK"}
+            onChange={(patch) => setComposerScheduleGate((prev) => ({ ...prev, ...patch }))}
+          />
+
           {composerLocalError || blockError ? (
             <p className="text-sm text-[var(--color-danger)]">
               {composerLocalError ?? blockError}
@@ -1918,6 +1797,7 @@ export function BlockEditorPanel({
                         setBlockType("LINK");
                       }}
                       onUploadThumbnail={onUploadThumbnail}
+                      onUploadPrivateFile={onUploadPrivateFile}
                     />
                   ))}
                 </div>

@@ -3,6 +3,7 @@
 import { Check, ImagePlus, RotateCcw, Save } from "lucide-react";
 import { useState, type ChangeEvent } from "react";
 import { Button, Card, Input } from "@/components/ui/primitives";
+import { THEME_DEFAULTS } from "@/config/design-tokens";
 import type { ShaderPresetOption, ThemePreset } from "@/lib/renderer/presets";
 import type { ThemeConfig } from "@/lib/schemas/bio";
 import type { StudioUploadConfig } from "./types";
@@ -39,7 +40,7 @@ function parseGradient(
     };
   }
   return {
-    angle: 160,
+    angle: THEME_DEFAULTS.defaultGradientAngle,
     start: HEX_REGEX.test(fallbackStart) ? fallbackStart : fallbackEnd,
     end: HEX_REGEX.test(fallbackEnd) ? fallbackEnd : fallbackStart,
   };
@@ -90,7 +91,7 @@ export function AppearancePanel({
     if (mode === "gradient") {
       const nextGrad = GRADIENT_REGEX.test(theme.backgroundValue)
         ? theme.backgroundValue
-        : buildGradient(160, theme.surfaceColor, theme.borderColor);
+        : buildGradient(THEME_DEFAULTS.defaultGradientAngle, theme.surfaceColor, theme.borderColor);
       onChange({ ...theme, backgroundMode: "gradient", backgroundValue: nextGrad });
       return;
     }
@@ -107,11 +108,15 @@ export function AppearancePanel({
       return;
     }
     if (mode === "animated") {
-      const presetId = (theme.animatedPreset ?? shaderPresets[0]?.id ?? "mesh_gradient") as ThemeConfig["animatedPreset"];
+      const presetId = (
+        theme.animatedPreset ??
+        shaderPresets[0]?.id ??
+        THEME_DEFAULTS.defaultAnimatedPresetId
+      ) as ThemeConfig["animatedPreset"];
       onChange({
         ...theme,
         backgroundMode: "animated",
-        backgroundValue: presetId ?? "mesh_gradient",
+        backgroundValue: presetId ?? THEME_DEFAULTS.defaultAnimatedPresetId,
         animatedPreset: presetId,
       });
       return;
@@ -208,7 +213,7 @@ export function AppearancePanel({
                 ? { backgroundImage: preset.theme.backgroundValue }
                 : preset.theme.backgroundMode === "split"
                   ? {
-                      backgroundImage: `linear-gradient(180deg, ${preset.theme.backgroundValue} 0%, ${preset.theme.backgroundValue} 46%, ${preset.theme.splitSecondaryColor ?? preset.theme.surfaceColor} 46%)`,
+                      backgroundImage: `linear-gradient(180deg, ${preset.theme.backgroundValue} 0%, ${preset.theme.backgroundValue} ${THEME_DEFAULTS.splitHorizonPct}%, ${preset.theme.splitSecondaryColor ?? preset.theme.surfaceColor} ${THEME_DEFAULTS.splitHorizonPct}%)`,
                     }
                   : matchedShader
                     ? {
@@ -561,14 +566,16 @@ export function AppearancePanel({
               />
               <label className="flex flex-col gap-1 text-xs font-medium">
                 <span>
-                  Image scrim opacity ({Math.round((theme.imageScrimOpacity ?? 0.35) * 100)}%)
+                  Image scrim opacity (
+                  {Math.round((theme.imageScrimOpacity ?? THEME_DEFAULTS.imageScrimOpacity) * 100)}
+                  %)
                 </span>
                 <input
                   type="range"
                   min={0}
                   max={0.9}
                   step={0.05}
-                  value={theme.imageScrimOpacity ?? 0.35}
+                  value={theme.imageScrimOpacity ?? THEME_DEFAULTS.imageScrimOpacity}
                   onChange={(e) => updateField("imageScrimOpacity", Number(e.target.value))}
                 />
               </label>

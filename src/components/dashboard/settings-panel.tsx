@@ -18,6 +18,7 @@ interface SettingsPanelProps {
   liteMaxLinks: number;
   couponPrefix: string;
   isLiteMode: boolean;
+  isProPlan: boolean;
   canDuplicate: boolean;
   existingPromoGrant: {
     plan: "STARTER" | "PRO";
@@ -31,10 +32,10 @@ interface SettingsPanelProps {
   bioValue: string;
   seoTitleValue: string;
   seoDescriptionValue: string;
+  seoOgImageUrlValue: string;
   metaPixelIdValue: string;
   gaMeasurementIdValue: string;
   showShareButtonValue: boolean;
-  showReportLinkValue: boolean;
   vcardValue: VcardConfig;
   liteLinkIdsValue: string[];
   isSaving: boolean;
@@ -54,6 +55,7 @@ interface SettingsPanelProps {
   onSaveProfile: (event: FormEvent<HTMLFormElement>) => void;
   onAvatarChange: (event: ChangeEvent<HTMLInputElement>) => void;
   onRemoveAvatar: () => void;
+  onUploadImage?: (file: File) => Promise<string>;
   onDuplicateProfile: (newSlug: string) => Promise<void>;
   onRedeemCoupon: (code: string) => Promise<void>;
   onDeleteProfile: () => void;
@@ -65,6 +67,7 @@ export function SettingsPanel({
   liteMaxLinks,
   couponPrefix,
   isLiteMode,
+  isProPlan,
   canDuplicate,
   existingPromoGrant,
   uploadConfig,
@@ -73,10 +76,10 @@ export function SettingsPanel({
   bioValue,
   seoTitleValue,
   seoDescriptionValue,
+  seoOgImageUrlValue,
   metaPixelIdValue,
   gaMeasurementIdValue,
   showShareButtonValue,
-  showReportLinkValue,
   vcardValue,
   liteLinkIdsValue,
   isSaving,
@@ -96,6 +99,7 @@ export function SettingsPanel({
   onSaveProfile,
   onAvatarChange,
   onRemoveAvatar,
+  onUploadImage,
   onDuplicateProfile,
   onRedeemCoupon,
   onDeleteProfile,
@@ -105,8 +109,22 @@ export function SettingsPanel({
   const [dupFeedback, setDupFeedback] = useState<string | null>(null);
   const [couponCode, setCouponCode] = useState("");
   const [couponFeedback, setCouponFeedback] = useState<string | null>(null);
+  const [ogUploading, setOgUploading] = useState(false);
 
   const linkBlocks = profile.blocks.filter((b) => b.type === "LINK" && !b.isHidden);
+
+  async function handleOgImageUpload(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !onUploadImage) return;
+    setOgUploading(true);
+    try {
+      const publicUrl = await onUploadImage(file);
+      onSeoChange({ ogImageUrl: publicUrl });
+    } finally {
+      setOgUploading(false);
+    }
+  }
 
   async function handleDuplicateSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -283,6 +301,42 @@ export function SettingsPanel({
             />
           </div>
 
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="settings-seo-og"
+                className="block text-xs font-medium text-[var(--color-ink-secondary)]"
+              >
+                Social share image URL (Open Graph, optional)
+              </label>
+              {onUploadImage && uploadConfig?.configured && !isLiteMode ? (
+                <label className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[var(--color-brand)] hover:underline">
+                  <ImagePlus className="h-3.5 w-3.5" />
+                  <span>{ogUploading ? "Uploading..." : "Upload image"}</span>
+                  <input
+                    type="file"
+                    className="sr-only"
+                    accept={uploadConfig.allowedMimeTypes.join(",")}
+                    disabled={ogUploading}
+                    onChange={(e) => void handleOgImageUpload(e)}
+                  />
+                </label>
+              ) : null}
+            </div>
+            <Input
+              id="settings-seo-og"
+              type="url"
+              disabled={isLiteMode}
+              placeholder="https://... (defaults to your profile avatar)"
+              value={seoOgImageUrlValue}
+              onChange={(e) =>
+                onSeoChange({
+                  ogImageUrl: e.target.value.trim().length > 0 ? e.target.value.trim() : undefined,
+                })
+              }
+            />
+          </div>
+
           <div className="space-y-2.5 border-t border-[var(--color-border)] pt-4">
             <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
               <span>Show Share button on public page</span>
@@ -294,16 +348,9 @@ export function SettingsPanel({
                 className="h-4 w-4 accent-[var(--color-brand)]"
               />
             </label>
-            <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
-              <span>Show Report abuse link in footer</span>
-              <input
-                type="checkbox"
-                disabled={isLiteMode}
-                checked={showReportLinkValue}
-                onChange={(e) => onSettingsChange({ showReportLink: e.target.checked })}
-                className="h-4 w-4 accent-[var(--color-brand)]"
-              />
-            </label>
+            <p className="text-xs text-[var(--color-ink-secondary)]">
+              A Trust &amp; Safety Report link is always shown in the public page footer.
+            </p>
           </div>
         </Card>
 
@@ -402,15 +449,21 @@ export function SettingsPanel({
           ) : null}
         </Card>
 
-        <Card className={`space-y-4 p-6 ${isLiteMode ? "opacity-65" : ""}`}>
-          <div>
-            <h3 className="text-base font-bold tracking-[-0.02em]">
-              Tracking pixels (consent-gated)
-            </h3>
-            <p className="text-xs text-[var(--color-ink-secondary)]">
-              Optional Meta Pixel or Google Analytics 4 IDs. Visitors are shown an explicit opt-in
-              consent bar before any third-party script loads. Pixels are disabled in Lite mode.
-            </p>
+        <Card className={`space-y-4 p-6 ${isLiteMode || !isProPlan ? "opacity-65" : ""}`}>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold tracking-[-0.02em]">
+                Tracking pixels (consent-gated)
+              </h3>
+              <p className="text-xs text-[var(--color-ink-secondary)]">
+                Optional Meta Pixel or Google Analytics 4 IDs. Visitors are shown an explicit opt-in
+                consent bar before any third-party script loads.
+                {!isProPlan
+                  ? " Tracking pixels require the Pro plan."
+                  : " Pixels are disabled in Lite mode."}
+              </p>
+            </div>
+            {!isProPlan ? <PillBadge tone="brand">Pro plan</PillBadge> : null}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -423,7 +476,7 @@ export function SettingsPanel({
               </label>
               <Input
                 id="settings-meta-pixel"
-                disabled={isLiteMode}
+                disabled={isLiteMode || !isProPlan}
                 placeholder="123456789012345"
                 value={metaPixelIdValue}
                 onChange={(e) =>
@@ -442,7 +495,7 @@ export function SettingsPanel({
               </label>
               <Input
                 id="settings-ga-id"
-                disabled={isLiteMode}
+                disabled={isLiteMode || !isProPlan}
                 placeholder="G-XXXXXXXXXX"
                 value={gaMeasurementIdValue}
                 onChange={(e) =>
@@ -463,7 +516,9 @@ export function SettingsPanel({
             <p className="text-xs text-[var(--color-ink-secondary)]">
               If your plan ever lapses, your page stays online in Lite mode with a &ldquo;Made
               with {appName}&rdquo; badge and up to {liteMaxLinks} chosen links.
-              {isLiteMode ? " You can update these 5 links even while in Lite mode." : ""}
+              {isLiteMode
+                ? ` You can update these ${liteMaxLinks} links even while in Lite mode.`
+                : ""}
             </p>
           </div>
 

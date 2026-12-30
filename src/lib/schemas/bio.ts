@@ -3,7 +3,7 @@ import blockCatalogData from "../../../data/block-catalog.json";
 import embedProvidersData from "../../../data/embed-providers.json";
 import shaderPresetsData from "../../../data/shader-presets.json";
 import socialPlatformsData from "../../../data/social-platforms.json";
-import { DESIGN_TOKENS } from "@/config/design-tokens";
+import { DESIGN_TOKENS, THEME_DEFAULTS } from "@/config/design-tokens";
 import { isAllowListedEmbedUrl, type MediaProviderId } from "@/lib/renderer/embeds";
 
 const hexColorSchema = z
@@ -46,7 +46,7 @@ export const themeSchemaV1 = z
     backgroundValue: z.string().min(1).max(500).default(DESIGN_TOKENS.canvas),
     animatedPreset: animatedPresetSchema.optional(),
     splitSecondaryColor: hexColorSchema.optional(),
-    imageScrimOpacity: z.number().min(0).max(0.9).default(0.35),
+    imageScrimOpacity: z.number().min(0).max(0.9).default(THEME_DEFAULTS.imageScrimOpacity),
     desktopBackgroundColor: hexColorSchema.optional(),
     enableSheet: z.boolean().default(false),
     bannerColor: hexColorSchema.default(DESIGN_TOKENS.brand),
@@ -139,12 +139,33 @@ export const seoConfigSchema = z.object({
 
 export type SeoConfig = z.infer<typeof seoConfigSchema>;
 
+export const profileAiChatConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    greeting: z.string().trim().max(180).optional(),
+    instructions: z.string().trim().max(600).optional(),
+    suggestedPrompts: z.array(z.string().trim().min(1).max(80)).max(3).optional(),
+  })
+  .strict();
+
+export type ProfileAiChatConfig = z.infer<typeof profileAiChatConfigSchema>;
+
 export const profileSettingsSchema = z.object({
   showShareButton: z.boolean().default(true),
   showReportLink: z.boolean().default(true),
+  wordmarkEnabled: z.boolean().optional(),
+  wordmarkSvg: z.string().max(65536).nullable().optional(),
+  aiChat: profileAiChatConfigSchema.optional(),
 });
 
 export type ProfileSettings = z.infer<typeof profileSettingsSchema>;
+
+export function migrateProfileSettings(raw: unknown): ProfileSettings {
+  const parsed = profileSettingsSchema.safeParse(raw ?? {});
+  return parsed.success
+    ? parsed.data
+    : { showShareButton: true, showReportLink: true };
+}
 
 export const vcardConfigSchema = z.object({
   enabled: z.boolean().default(false),
@@ -313,15 +334,29 @@ export const socialItemSchema = z.object({
   platform: socialPlatformSchema,
   url: z
     .string()
+    .trim()
     .min(1)
     .max(500)
-    .refine(
-      (url) =>
-        url.startsWith("https://") ||
-        url.startsWith("http://") ||
-        url.startsWith("mailto:"),
-      "Social URL must use https, http, or mailto"
-    ),
+    .refine((url) => {
+      if (url.startsWith("mailto:")) {
+        return /^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(url);
+      }
+      if (!url.startsWith("https://") && !url.startsWith("http://")) {
+        return false;
+      }
+      if (/[\s"'<>\\]/.test(url)) {
+        return false;
+      }
+      try {
+        const parsed = new URL(url);
+        return (
+          (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+          Boolean(parsed.hostname)
+        );
+      } catch {
+        return false;
+      }
+    }, "Social URL must be a valid https://, http://, or mailto: address"),
   label: z.string().max(40).optional(),
 });
 
@@ -370,16 +405,40 @@ export const folderBlockDataV1Schema = z.object({
   description: z.string().max(160).optional(),
 });
 
-export const formFieldSchema = z.object({
-  id: z
-    .string()
-    .regex(/^[a-z][a-z0-9_]{0,31}$/, "Field ID must be lowercase alphanumeric/underscore"),
-  label: z.string().trim().min(1).max(80),
-  type: z.enum(["email", "text", "textarea", "select", "checkbox"]),
-  required: z.boolean().default(false),
-  placeholder: z.string().max(120).optional(),
-  options: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
-});
+export const BLOCK_ITEM_CAPS = {
+  formFields: 8,
+  formSelectOptions: 20,
+  faqItems: 15,
+  testimonialItems: 10,
+  timelineItems: 15,
+  resumeItems: 15,
+  calendarItems: 15,
+  marqueeItems: 12,
+} as const;
+
+export const formFieldSchema = z
+  .object({
+    id: z
+      .string()
+      .regex(/^[a-z][a-z0-9_]{0,31}$/, "Field ID must be lowercase alphanumeric/underscore"),
+    label: z.string().trim().min(1).max(80),
+    type: z.enum(["email", "text", "textarea", "select", "checkbox"]),
+    required: z.boolean().default(false),
+    placeholder: z.string().max(120).optional(),
+    options: z
+      .array(z.string().trim().min(1).max(80))
+      .max(BLOCK_ITEM_CAPS.formSelectOptions)
+      .optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.type === "select" && (!val.options || val.options.length === 0)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["options"],
+        message: "Dropdown (select) fields require at least one option.",
+      });
+    }
+  });
 
 export type FormFieldDefinition = z.infer<typeof formFieldSchema>;
 
@@ -395,7 +454,7 @@ export const formBlockDataV1Schema = z.object({
     .default("Thanks! Your response has been recorded."),
   consentText: z.string().max(240).optional(),
   notifyCreatorEmail: z.boolean().default(false),
-  fields: z.array(formFieldSchema).min(1).max(8),
+  fields: z.array(formFieldSchema).min(1).max(BLOCK_ITEM_CAPS.formFields),
 });
 
 export const countdownBlockDataV1Schema = z.object({

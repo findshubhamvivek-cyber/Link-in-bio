@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import { and, count, desc, eq, gt, inArray, isNull, or } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { DESIGN_TOKENS } from "@/config/design-tokens";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
@@ -30,6 +30,7 @@ import {
   hashProspectSourceUrl,
   safeHashEquals,
 } from "@/lib/growth/prospect-pool";
+import { logger } from "@/lib/logger";
 import { getThemePresetById } from "@/lib/renderer/presets";
 import {
   createDefaultTheme,
@@ -39,6 +40,12 @@ import {
   type CustomStyles,
   type ThemeConfig,
 } from "@/lib/schemas/bio";
+import { createR2StorageAdapter, isStorageConfigured } from "@/lib/storage/s3";
+import {
+  extractBlockOutboundUrls,
+  extractBlockTexts,
+} from "@/lib/trust/block-urls";
+import { evaluateContentRules } from "@/lib/trust/content-rules";
 import { isDisposableEmail } from "@/lib/trust/disposable-email";
 import { isFeatureEnabled } from "@/lib/trust/feature-flags";
 import { checkRateLimit } from "@/lib/trust/rate-limit";
@@ -164,18 +171,35 @@ export async function createProspectPage(input: CreateProspectInput) {
     }
   }
 
-  // Scan outbound URLs via Web Risk before persisting
+  // Scan ALL outbound URLs (including SOCIALS, ANNOUNCE, COUNTDOWN, CALENDAR, MEDIA) & content rules
   const enforceWebRisk = await isFeatureEnabled("web_risk_enforce_block", db);
+  const allOutboundUrls: string[] = [];
+  const allTexts: string[] = [input.displayName, resolvedBio];
   for (const block of resolvedBlocks) {
-    if (block.url && (block.url.startsWith("https://") || block.url.startsWith("http://"))) {
-      const scan = await scanOutboundUrl(block.url, { db });
-      if (enforceWebRisk && isUnsafeVerdict(scan.verdict)) {
-        throw new ClaimServiceError(
-          "UNSAFE_URL",
-          `Imported URL was flagged as unsafe (${scan.verdict}).`
-        );
-      }
+    const blockUrls = extractBlockOutboundUrls(block.type, block.url, block.data);
+    allOutboundUrls.push(...blockUrls);
+    allTexts.push(...extractBlockTexts(block.type, block.title, block.data));
+  }
+
+  for (const candidateUrl of Array.from(new Set(allOutboundUrls))) {
+    const scan = await scanOutboundUrl(candidateUrl, { db });
+    if (enforceWebRisk && isUnsafeVerdict(scan.verdict)) {
+      throw new ClaimServiceError(
+        "UNSAFE_URL",
+        `Imported URL was flagged as unsafe (${scan.verdict}).`
+      );
     }
+  }
+
+  const contentEval = evaluateContentRules({
+    urls: allOutboundUrls,
+    texts: allTexts,
+  });
+  if (enforceWebRisk && contentEval.flagged) {
+    throw new ClaimServiceError(
+      "UNSAFE_URL",
+      `Imported content matched safety blocklist: ${contentEval.reasons[0] ?? "restricted content"}.`
+    );
   }
 
   const poolWorkspace = await ensureProspectPoolWorkspace(db);
@@ -233,6 +257,7 @@ export async function createProspectPage(input: CreateProspectInput) {
   });
 
   const publicOrigin = env.PUBLIC_URL.replace(/\/$/, "");
+  const appOrigin = env.APP_URL.replace(/\/$/, "");
   return {
     claimId: created.claim.id,
     profileId: created.profile.id,
@@ -244,8 +269,8 @@ export async function createProspectPage(input: CreateProspectInput) {
     previewToken: rawPreviewToken,
     claimToken: rawClaimToken,
     previewUrl: `${publicOrigin}/p/${rawPreviewToken}`,
-    claimUrl: `${publicOrigin}/claim/${rawClaimToken}`,
-    removeUrl: `${publicOrigin}/claim/${rawClaimToken}/remove`,
+    claimUrl: `${appOrigin}/claim/${rawClaimToken}`,
+    removeUrl: `${appOrigin}/claim/${rawClaimToken}/remove`,
   };
 }
 
@@ -404,6 +429,21 @@ export async function sendClaimVerificationCode(
     );
   }
 
+  if (!input.skipRateLimit) {
+    const emailRate = await checkRateLimit({
+      namespace: "claim_email",
+      identifier: `${claimRow.claim.id}:${normalizedEmail}`,
+      limit: env.CLAIM_CODE_RESEND_MAX_PER_EMAIL,
+      windowSeconds: env.CLAIM_CODE_RESEND_WINDOW_SECONDS,
+    });
+    if (!emailRate.allowed) {
+      throw new ClaimServiceError(
+        "RATE_LIMITED",
+        "Too many verification codes sent to this email. Please wait before requesting another."
+      );
+    }
+  }
+
   // §3.5 Row 2 & §3.6 Claim-hijack guard:
   // If an existing account matches this email, the caller MUST log in normally first.
   const [existingUser] = await db
@@ -445,16 +485,32 @@ export async function sendClaimVerificationCode(
   const codeHash = hashClaimOtpCode(claimRow.claim.id, normalizedEmail, code);
   const expiresAt = new Date(now.getTime() + env.CLAIM_CODE_TTL_MINUTES * MS_PER_MINUTE);
 
-  const [insertedCode] = await db
-    .insert(claimEmailCodes)
-    .values({
-      claimId: claimRow.claim.id,
-      email: normalizedEmail,
-      codeHash,
-      maxAttempts: env.CLAIM_CODE_MAX_ATTEMPTS,
-      expiresAt,
-    })
-    .returning({ id: claimEmailCodes.id });
+  // Invalidate any previously issued unconsumed codes for this (claim, email) pair
+  const insertedCode = await db.transaction(async (tx) => {
+    await tx
+      .update(claimEmailCodes)
+      .set({ consumedAt: now })
+      .where(
+        and(
+          eq(claimEmailCodes.claimId, claimRow.claim.id),
+          eq(claimEmailCodes.email, normalizedEmail),
+          isNull(claimEmailCodes.consumedAt)
+        )
+      );
+
+    const [created] = await tx
+      .insert(claimEmailCodes)
+      .values({
+        claimId: claimRow.claim.id,
+        email: normalizedEmail,
+        codeHash,
+        maxAttempts: env.CLAIM_CODE_MAX_ATTEMPTS,
+        expiresAt,
+      })
+      .returning({ id: claimEmailCodes.id });
+
+    return created;
+  });
 
   input.onCodeGenerated?.(code);
 
@@ -510,9 +566,9 @@ export interface CompleteClaimResult {
  * Verifies the 6-digit in-flow code and atomically completes every case in Plan v3 §3.5:
  * 1. New email -> create user + workspace, move profile, write promo grant -> PROMO
  * 2. Existing TRIALING user (logged in, no prior promo) -> move profile, write grant -> PROMO
- * 3. Existing user who already had a promo -> move profile, no grant, notify admin
+ * 3. Existing user who already had a promo -> move profile (if within limit), no grant, notify admin
  * 4. Existing paid user -> move profile if within profile limit, else UPGRADE_REQUIRED (no grant)
- * 5. Existing LITE user -> move profile, no grant, show reactivation CTA
+ * 5. Existing LITE user -> move profile (if within limit), no grant, show reactivation CTA
  */
 export async function completeClaimWithCode(
   input: CompleteClaimInput
@@ -536,9 +592,11 @@ export async function completeClaimWithCode(
     }
   }
 
-  if (env.TURNSTILE_SECRET_KEY) {
+  // Turnstile is strictly enforced on Step 1 (/api/claim/send-code); since Turnstile tokens
+  // are single-use, Step 2 verifies a token only when explicitly provided.
+  if (env.TURNSTILE_SECRET_KEY && input.turnstileToken) {
     const turnstile = await verifyTurnstileToken({
-      token: input.turnstileToken ?? "",
+      token: input.turnstileToken,
       remoteIp: input.clientIp,
     });
     if (!turnstile.success) {
@@ -573,7 +631,7 @@ export async function completeClaimWithCode(
     );
   }
 
-  // 2. Verify latest unconsumed 6-digit email verification code
+  // 2. Verify latest unconsumed 6-digit email verification code with atomic attempt counter
   const [otpRow] = await db
     .select()
     .from(claimEmailCodes)
@@ -603,15 +661,29 @@ export async function completeClaimWithCode(
 
   const expectedHash = hashClaimOtpCode(initialClaim.id, normalizedEmail, trimmedCode);
   if (!safeHashEquals(expectedHash, otpRow.codeHash)) {
-    await db
-      .update(claimEmailCodes)
-      .set({ attempts: otpRow.attempts + 1 })
-      .where(eq(claimEmailCodes.id, otpRow.id));
+    const incremented = await db.execute(sql`
+      UPDATE claim_email_codes
+      SET attempts = attempts + 1
+      WHERE id = ${otpRow.id}
+        AND consumed_at IS NULL
+        AND attempts < max_attempts
+      RETURNING attempts, max_attempts
+    `);
+    const rowAfter = incremented.rows[0] as
+      | { attempts: number; max_attempts: number }
+      | undefined;
+    if (!rowAfter) {
+      throw new ClaimServiceError(
+        "CODE_LOCKED",
+        "Too many incorrect code attempts. Request a fresh 6-digit code."
+      );
+    }
     throw new ClaimServiceError("INVALID_CODE", "That 6-digit code did not match.");
   }
 
   // 3. Resolve target user (existing logged-in user OR newly created user)
   let targetUserId: string;
+  let newlyCreatedUserId: string | null = null;
   let setCookies: string[] = [];
 
   const [existingUser] = await db
@@ -657,233 +729,299 @@ export async function completeClaimWithCode(
     );
 
     targetUserId = signUpResult.response.user.id;
+    newlyCreatedUserId = targetUserId;
     const rawSetCookie = signUpResult.headers.getSetCookie?.() ?? [];
     setCookies = rawSetCookie;
   }
 
-  // 4. Atomic claim transfer transaction with row locks on prospect_claims and workspaces
-  const txResult = await db.transaction(async (tx) => {
-    const [lockedClaim] = await tx
-      .select()
-      .from(prospectClaims)
-      .where(eq(prospectClaims.id, initialClaim.id))
-      .for("update");
+  // 4. Atomic claim transfer transaction with row locks on prospect_claims and workspaces.
+  // If transfer fails after creating a brand-new user (e.g. concurrent claim race), clean up the new user.
+  let txResult;
+  try {
+    txResult = await db.transaction(async (tx) => {
+      const [lockedClaim] = await tx
+        .select()
+        .from(prospectClaims)
+        .where(eq(prospectClaims.id, initialClaim.id))
+        .for("update");
 
-    if (
-      !lockedClaim ||
-      !lockedClaim.profileId ||
-      (lockedClaim.status !== "CREATED" && lockedClaim.status !== "PREVIEW_VIEWED") ||
-      lockedClaim.expiresAt <= now
-    ) {
-      throw new ClaimServiceError(
-        "INVALID_TOKEN",
-        "This claim link has already been used or expired."
-      );
-    }
+      if (
+        !lockedClaim ||
+        !lockedClaim.profileId ||
+        (lockedClaim.status !== "CREATED" && lockedClaim.status !== "PREVIEW_VIEWED") ||
+        lockedClaim.expiresAt <= now
+      ) {
+        throw new ClaimServiceError(
+          "INVALID_TOKEN",
+          "This claim link has already been used or expired."
+        );
+      }
 
-    const [profile] = await tx
-      .select()
-      .from(profiles)
-      .where(eq(profiles.id, lockedClaim.profileId))
-      .limit(1);
+      // Re-verify OTP is still unconsumed under lock
+      const [lockedOtp] = await tx
+        .select({ id: claimEmailCodes.id, consumedAt: claimEmailCodes.consumedAt })
+        .from(claimEmailCodes)
+        .where(eq(claimEmailCodes.id, otpRow.id))
+        .for("update");
 
-    if (!profile) {
-      throw new ClaimServiceError("INVALID_TOKEN", "Prospect profile is no longer available.");
-    }
+      if (!lockedOtp || lockedOtp.consumedAt) {
+        throw new ClaimServiceError(
+          "INVALID_CODE",
+          "Verification code has already been used. Request a fresh 6-digit code."
+        );
+      }
 
-    const [workspace] = await tx
-      .select()
-      .from(workspaces)
-      .where(eq(workspaces.ownerId, targetUserId))
-      .for("update");
+      const [profile] = await tx
+        .select()
+        .from(profiles)
+        .where(eq(profiles.id, lockedClaim.profileId))
+        .limit(1);
 
-    if (!workspace) {
-      throw new ClaimServiceError("BAD_REQUEST", "Could not locate claimant workspace.");
-    }
+      if (!profile) {
+        throw new ClaimServiceError("INVALID_TOKEN", "Prospect profile is no longer available.");
+      }
 
-    // Mark email verified because the 6-digit in-flow code was verified
-    await tx
-      .update(users)
-      .set({ emailVerified: true, updatedAt: now })
-      .where(eq(users.id, targetUserId));
+      const [workspace] = await tx
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.ownerId, targetUserId))
+        .for("update");
 
-    const [existingGrant] = await tx
-      .select({ id: promoGrants.id })
-      .from(promoGrants)
-      .where(eq(promoGrants.workspaceId, workspace.id))
-      .limit(1);
+      if (!workspace) {
+        throw new ClaimServiceError("BAD_REQUEST", "Could not locate claimant workspace.");
+      }
 
-    const [profileCountRow] = await tx
-      .select({ total: count() })
-      .from(profiles)
-      .where(eq(profiles.workspaceId, workspace.id));
-    const currentProfileCount = Number(profileCountRow?.total ?? 0);
+      // Mark email verified because the 6-digit in-flow code was verified
+      await tx
+        .update(users)
+        .set({ emailVerified: true, updatedAt: now })
+        .where(eq(users.id, targetUserId));
 
-    const isPaidWorkspace =
-      workspace.subscriptionStatus === "ACTIVE" ||
-      workspace.subscriptionStatus === "ON_HOLD";
-    const isLiteWorkspace =
-      workspace.subscriptionStatus === "LITE" ||
-      (!isWorkspaceFullAccess(workspace, now) &&
-        workspace.subscriptionStatus !== "PROSPECT");
+      const [existingGrant] = await tx
+        .select({ id: promoGrants.id })
+        .from(promoGrants)
+        .where(eq(promoGrants.workspaceId, workspace.id))
+        .limit(1);
 
-    // Row 4: Existing paid user — check profile limit first (no grant)
-    if (isPaidWorkspace) {
-      if (currentProfileCount >= workspace.profileLimit) {
+      const [profileCountRow] = await tx
+        .select({ total: count() })
+        .from(profiles)
+        .where(eq(profiles.workspaceId, workspace.id));
+      const currentProfileCount = Number(profileCountRow?.total ?? 0);
+
+      const isPaidWorkspace =
+        workspace.subscriptionStatus === "ACTIVE" ||
+        workspace.subscriptionStatus === "ON_HOLD";
+      const isLiteWorkspace =
+        workspace.subscriptionStatus === "LITE" ||
+        (!isWorkspaceFullAccess(workspace, now) &&
+          workspace.subscriptionStatus !== "PROSPECT");
+
+      // Enforce profileLimit for existing workspaces that will NOT receive a new promo upgrade
+      if (isPaidWorkspace || isLiteWorkspace || existingGrant) {
+        if (currentProfileCount >= workspace.profileLimit) {
+          return {
+            outcome: "UPGRADE_REQUIRED" as const,
+            message: `Your plan includes ${workspace.profileLimit} profile(s). Upgrade to Pro to add @${profile.slug} to your account.`,
+            slug: profile.slug,
+            profileId: profile.id,
+            profileMoved: false,
+            notifyAdminNoGrant: false,
+            claimId: lockedClaim.id,
+            workspaceId: workspace.id,
+          };
+        }
+      }
+
+      // Helper to transfer profile & any referenced uploads (avatar, thumbnails, private files) atomically
+      const transferProfile = async () => {
+        const profileBlocks = await tx
+          .select({
+            thumbnailUploadId: blocks.thumbnailUploadId,
+            fileUploadId: blocks.fileUploadId,
+          })
+          .from(blocks)
+          .where(eq(blocks.profileId, profile.id));
+
+        const uploadIds = Array.from(
+          new Set(
+            [
+              profile.avatarUploadId,
+              ...profileBlocks.map((b) => b.thumbnailUploadId),
+              ...profileBlocks.map((b) => b.fileUploadId),
+            ].filter((id): id is string => Boolean(id))
+          )
+        );
+
+        if (uploadIds.length > 0) {
+          await tx
+            .update(uploads)
+            .set({ workspaceId: workspace.id })
+            .where(inArray(uploads.id, uploadIds));
+        }
+
+        await tx
+          .update(profiles)
+          .set({
+            workspaceId: workspace.id,
+            isNoindex: false,
+            updatedAt: now,
+          })
+          .where(eq(profiles.id, profile.id));
+
+        await tx
+          .update(prospectClaims)
+          .set({
+            status: "CLAIMED",
+            claimedByUserId: targetUserId,
+            claimedWorkspaceId: workspace.id,
+            claimedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(prospectClaims.id, lockedClaim.id));
+
+        await tx
+          .update(claimEmailCodes)
+          .set({ verifiedAt: now, consumedAt: now })
+          .where(eq(claimEmailCodes.id, otpRow.id));
+      };
+
+      // Row 4 (within paid limit): move profile, no grant
+      if (isPaidWorkspace) {
+        await transferProfile();
         return {
-          outcome: "UPGRADE_REQUIRED" as const,
-          message: `Your plan includes ${workspace.profileLimit} profile(s). Upgrade to Pro to add @${profile.slug} to your account.`,
+          outcome: "ADDED_TO_PAID" as const,
+          message: "Page added to your account.",
           slug: profile.slug,
           profileId: profile.id,
-          profileMoved: false,
+          profileMoved: true,
+          notifyAdminNoGrant: false,
+          claimId: lockedClaim.id,
+          workspaceId: workspace.id,
         };
       }
-    }
 
-    // Helper to transfer profile & any referenced uploads atomically
-    const transferProfile = async () => {
-      const profileBlocks = await tx
-        .select({ thumbnailUploadId: blocks.thumbnailUploadId })
-        .from(blocks)
-        .where(eq(blocks.profileId, profile.id));
-
-      const uploadIds = Array.from(
-        new Set(
-          [
-            profile.avatarUploadId,
-            ...profileBlocks.map((b) => b.thumbnailUploadId),
-          ].filter((id): id is string => Boolean(id))
-        )
-      );
-
-      if (uploadIds.length > 0) {
-        await tx
-          .update(uploads)
-          .set({ workspaceId: workspace.id })
-          .where(inArray(uploads.id, uploadIds));
+      // Row 5 (Existing user on Lite, within limit): move profile, no grant, show reactivation CTA
+      if (isLiteWorkspace) {
+        await transferProfile();
+        return {
+          outcome: "ADDED_TO_LITE" as const,
+          message:
+            "Page added to your account. Reactivate your plan to unlock your full theme and blocks.",
+          slug: profile.slug,
+          profileId: profile.id,
+          showReactivationCta: true,
+          profileMoved: true,
+          notifyAdminNoGrant: false,
+          claimId: lockedClaim.id,
+          workspaceId: workspace.id,
+        };
       }
 
-      await tx
-        .update(profiles)
-        .set({
-          workspaceId: workspace.id,
-          isNoindex: false,
-          updatedAt: now,
-        })
-        .where(eq(profiles.id, profile.id));
-
-      await tx
-        .update(prospectClaims)
-        .set({
-          status: "CLAIMED",
-          claimedByUserId: targetUserId,
-          claimedWorkspaceId: workspace.id,
-          claimedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(prospectClaims.id, lockedClaim.id));
-
-      await tx
-        .update(claimEmailCodes)
-        .set({ verifiedAt: now, consumedAt: now })
-        .where(eq(claimEmailCodes.id, otpRow.id));
-    };
-
-    // Row 4 (within paid limit): move profile, no grant
-    if (isPaidWorkspace) {
-      await transferProfile();
-      return {
-        outcome: "ADDED_TO_PAID" as const,
-        message: "Page added to your account.",
-        slug: profile.slug,
-        profileId: profile.id,
-        profileMoved: true,
-      };
-    }
-
-    // Row 5 (Existing user on Lite): move profile, no grant, show reactivation CTA
-    if (isLiteWorkspace) {
-      await transferProfile();
-      return {
-        outcome: "ADDED_TO_LITE" as const,
-        message:
-          "Page added to your account. Reactivate your plan to unlock your full theme and blocks.",
-        slug: profile.slug,
-        profileId: profile.id,
-        showReactivationCta: true,
-        profileMoved: true,
-      };
-    }
-
-    // Row 3 (Existing user who already had a promo): move profile, no grant, notify admin
-    if (existingGrant) {
-      await transferProfile();
-      await tx.insert(adminAuditLog).values({
-        adminId: lockedClaim.createdByAdminId,
-        action: "claim.existing_promo_no_grant",
-        targetType: "prospect_claim",
-        targetId: lockedClaim.id,
-        metadata: {
+      // Row 3 (Existing user who already had a promo): move profile, no grant, notify admin
+      if (existingGrant) {
+        await transferProfile();
+        await tx.insert(adminAuditLog).values({
+          adminId: lockedClaim.createdByAdminId,
+          action: "claim.existing_promo_no_grant",
+          targetType: "prospect_claim",
+          targetId: lockedClaim.id,
+          metadata: {
+            slug: profile.slug,
+            claimedByUserId: targetUserId,
+            workspaceId: workspace.id,
+          },
+        });
+        return {
+          outcome: "ADDED_NO_GRANT" as const,
+          message: "Page added to your account.",
           slug: profile.slug,
-          claimedByUserId: targetUserId,
+          profileId: profile.id,
+          profileMoved: true,
+          notifyAdminNoGrant: true,
+          claimId: lockedClaim.id,
           workspaceId: workspace.id,
-        },
+        };
+      }
+
+      // Row 1 (New email) & Row 2 (Existing TRIALING user, no prior promo):
+      // Move profile, write promo_grants row, upgrade workspace to PROMO
+      await transferProfile();
+
+      const grantedUntil = new Date(now.getTime() + lockedClaim.grantDays * MS_PER_DAY);
+      const nextProfileLimit = Math.max(
+        workspace.profileLimit,
+        lockedClaim.grantPlan === "PRO"
+          ? env.DEFAULT_PRO_PROFILE_LIMIT
+          : env.DEFAULT_STARTER_PROFILE_LIMIT
+      );
+
+      await tx.insert(promoGrants).values({
+        workspaceId: workspace.id,
+        source: "CLAIM",
+        claimId: lockedClaim.id,
+        userId: targetUserId,
+        plan: lockedClaim.grantPlan,
+        durationDays: lockedClaim.grantDays,
+        grantedUntil,
       });
+
+      await tx
+        .update(workspaces)
+        .set({
+          plan: lockedClaim.grantPlan,
+          subscriptionStatus: "PROMO",
+          accessExpiresAt: grantedUntil,
+          graceEndsAt: null,
+          profileLimit: nextProfileLimit,
+          updatedAt: now,
+        })
+        .where(eq(workspaces.id, workspace.id));
+
       return {
-        outcome: "ADDED_NO_GRANT" as const,
-        message: "Page added to your account.",
+        outcome: "CLAIMED_WITH_PROMO" as const,
+        message: `Page claimed and your ${lockedClaim.grantDays}-day ${lockedClaim.grantPlan} access is live.`,
         slug: profile.slug,
         profileId: profile.id,
+        grantedUntil,
         profileMoved: true,
+        notifyAdminNoGrant: false,
+        claimId: lockedClaim.id,
+        workspaceId: workspace.id,
       };
-    }
-
-    // Row 1 (New email) & Row 2 (Existing TRIALING user, no prior promo):
-    // Move profile, write promo_grants row, upgrade workspace to PROMO
-    await transferProfile();
-
-    const grantedUntil = new Date(now.getTime() + lockedClaim.grantDays * MS_PER_DAY);
-    const nextProfileLimit = Math.max(
-      workspace.profileLimit,
-      lockedClaim.grantPlan === "PRO"
-        ? env.DEFAULT_PRO_PROFILE_LIMIT
-        : env.DEFAULT_STARTER_PROFILE_LIMIT
-    );
-
-    await tx.insert(promoGrants).values({
-      workspaceId: workspace.id,
-      source: "CLAIM",
-      claimId: lockedClaim.id,
-      userId: targetUserId,
-      plan: lockedClaim.grantPlan,
-      durationDays: lockedClaim.grantDays,
-      grantedUntil,
     });
-
-    await tx
-      .update(workspaces)
-      .set({
-        plan: lockedClaim.grantPlan,
-        subscriptionStatus: "PROMO",
-        accessExpiresAt: grantedUntil,
-        graceEndsAt: null,
-        profileLimit: nextProfileLimit,
-        updatedAt: now,
-      })
-      .where(eq(workspaces.id, workspace.id));
-
-    return {
-      outcome: "CLAIMED_WITH_PROMO" as const,
-      message: `Page claimed and your ${lockedClaim.grantDays}-day ${lockedClaim.grantPlan} access is live.`,
-      slug: profile.slug,
-      profileId: profile.id,
-      grantedUntil,
-      profileMoved: true,
-    };
-  });
+  } catch (error) {
+    if (newlyCreatedUserId) {
+      await db
+        .delete(users)
+        .where(eq(users.id, newlyCreatedUserId))
+        .catch((cleanupErr) => {
+          logger.error(
+            { err: cleanupErr, userId: newlyCreatedUserId },
+            "Failed to roll back newly created claimant user after transfer error"
+          );
+        });
+    }
+    throw error;
+  }
 
   if (txResult.profileMoved) {
     await markProfileDirty({ profileId: txResult.profileId, slug: txResult.slug });
+  }
+
+  if (txResult.notifyAdminNoGrant) {
+    const alertTo = env.ADMIN_ALERT_EMAIL || env.LEGAL_SUPPORT_EMAIL;
+    if (alertTo) {
+      await sendEmail({
+        to: alertTo,
+        subject: `[${env.APP_NAME}] Claim completed without second promo grant (@${txResult.slug})`,
+        text: `Prospect @${txResult.slug} (claim ${txResult.claimId}) was claimed by workspace ${txResult.workspaceId}, which already used its one-time promotional grant. The page was transferred without issuing a second promo grant.`,
+        html: `<p>Prospect <strong>@${txResult.slug}</strong> (claim <code>${txResult.claimId}</code>) was claimed by workspace <code>${txResult.workspaceId}</code>, which already used its one-time promotional grant. The page was transferred without issuing a second promo grant.</p>`,
+        idempotencyKey: `claim-no-grant:${txResult.claimId}`,
+      }).catch((err) => {
+        logger.warn({ err, claimId: txResult.claimId }, "Failed to send Row 3 admin alert email");
+      });
+    }
   }
 
   return {
@@ -899,7 +1037,8 @@ export async function completeClaimWithCode(
 
 /**
  * One-click removal (/claim/:token/remove):
- * Deletes the prospect profile, frees the slug, marks OPTED_OUT, and records salted opt-out hashes.
+ * Deletes the prospect profile and referenced uploads, frees the slug, marks OPTED_OUT,
+ * and records salted opt-out hashes.
  */
 export async function optOutAndRemoveProspect(input: {
   rawToken: string;
@@ -968,20 +1107,72 @@ export async function optOutAndRemoveProspect(input: {
       })
       .where(eq(prospectClaims.id, claim.id));
 
+    const r2Keys: string[] = [];
     if (claim.profileId) {
+      const [profileRow] = await tx
+        .select({ avatarUploadId: profiles.avatarUploadId })
+        .from(profiles)
+        .where(eq(profiles.id, claim.profileId))
+        .limit(1);
+
+      const blockRows = await tx
+        .select({
+          thumbnailUploadId: blocks.thumbnailUploadId,
+          fileUploadId: blocks.fileUploadId,
+        })
+        .from(blocks)
+        .where(eq(blocks.profileId, claim.profileId));
+
+      const uploadIds = Array.from(
+        new Set(
+          [
+            profileRow?.avatarUploadId,
+            ...blockRows.map((b) => b.thumbnailUploadId),
+            ...blockRows.map((b) => b.fileUploadId),
+          ].filter((id): id is string => Boolean(id))
+        )
+      );
+
       await tx.delete(profiles).where(eq(profiles.id, claim.profileId));
+
+      if (uploadIds.length > 0) {
+        const deletedUploads = await tx
+          .delete(uploads)
+          .where(inArray(uploads.id, uploadIds))
+          .returning({ r2Key: uploads.r2Key, variants: uploads.variants });
+        for (const item of deletedUploads) {
+          r2Keys.push(item.r2Key);
+          for (const variant of Object.values(item.variants ?? {})) {
+            if (variant?.r2Key) r2Keys.push(variant.r2Key);
+          }
+        }
+      }
     }
 
     return {
       claimId: claim.id,
       profileId: claim.profileId,
       slug: claim.prospectSlug,
+      r2Keys,
     };
   });
+
+  if (removed.r2Keys.length > 0 && isStorageConfigured()) {
+    const storage = createR2StorageAdapter();
+    for (const key of Array.from(new Set(removed.r2Keys))) {
+      await storage.deleteObject(key).catch((err) => {
+        logger.warn({ err, key }, "Failed to delete opted-out prospect R2 object");
+      });
+    }
+  }
 
   if (removed.profileId) {
     await markProfileDirty({ profileId: removed.profileId, slug: removed.slug });
   }
 
-  return removed;
+  return {
+    claimId: removed.claimId,
+    profileId: removed.profileId,
+    slug: removed.slug,
+  };
 }

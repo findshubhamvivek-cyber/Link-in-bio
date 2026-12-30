@@ -55,6 +55,7 @@ jobs:
       S3_ENDPOINT: https://example.r2.cloudflarestorage.com
       S3_REGION: auto
       S3_BUCKET: linklease-test
+      S3_PRIVATE_BUCKET: linklease-private-test
       S3_ACCESS_KEY_ID: ci_key
       S3_SECRET_ACCESS_KEY: ci_secret
       S3_PUBLIC_BASE_URL: https://cdn.linklease.co

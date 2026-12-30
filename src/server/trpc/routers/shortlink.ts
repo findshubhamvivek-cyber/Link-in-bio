@@ -2,8 +2,9 @@ import { TRPCError } from "@trpc/server";
 import { and, count, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { getEnv } from "@/config/env";
-import { customDomains, profiles, shortLinks } from "@/db/schema";
+import { customDomains, profiles, shortLinks, workspaces } from "@/db/schema";
 import {
+  assertSafeRedirectDestination,
   buildShortLinkPublicUrl,
   generateRandomShortCode,
   getDomainHostnameMap,
@@ -12,7 +13,7 @@ import {
 import { isFeatureEnabled } from "@/lib/trust/feature-flags";
 import { isUnsafeVerdict, scanOutboundUrl } from "@/lib/trust/web-risk";
 import { createTRPCRouter, protectedProcedure } from "../init";
-import { assertWorkspaceFullAccess } from "./workspace";
+import { assertWorkspaceFullAccess, isWorkspaceFullAccess } from "./workspace";
 
 const safeHttpUrlSchema = z
   .string()
@@ -23,9 +24,25 @@ const safeHttpUrlSchema = z
     message: "Destination URL must start with http:// or https://",
   });
 
+function isUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code =
+    "code" in error && typeof error.code === "string"
+      ? error.code
+      : "cause" in error &&
+          error.cause &&
+          typeof error.cause === "object" &&
+          "code" in error.cause &&
+          typeof error.cause.code === "string"
+        ? error.cause.code
+        : null;
+  return code === "23505";
+}
+
 export const shortlinkRouter = createTRPCRouter({
   list: protectedProcedure.query(async ({ ctx }) => {
     const env = getEnv();
+    const isFullAccess = isWorkspaceFullAccess(ctx.workspace);
     const [rows, domainHostMap] = await Promise.all([
       ctx.db
         .select()
@@ -40,10 +57,12 @@ export const shortlinkRouter = createTRPCRouter({
         const hostname = row.domainId ? (domainHostMap.get(row.domainId) ?? null) : null;
         return {
           ...row,
+          clickCount: isFullAccess ? row.clickCount : null,
           domainHostname: hostname,
           publicUrl: buildShortLinkPublicUrl(row.code, hostname),
         };
       }),
+      isLiteMode: !isFullAccess,
       maxShortLinks: env.MAX_SHORTLINKS_PER_WORKSPACE,
     };
   }),
@@ -65,18 +84,6 @@ export const shortlinkRouter = createTRPCRouter({
       );
 
       const env = getEnv();
-      const [countRow] = await ctx.db
-        .select({ total: count() })
-        .from(shortLinks)
-        .where(eq(shortLinks.workspaceId, ctx.workspace.id));
-
-      if (Number(countRow?.total ?? 0) >= env.MAX_SHORTLINKS_PER_WORKSPACE) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: `Workspaces support up to ${env.MAX_SHORTLINKS_PER_WORKSPACE} shortlinks.`,
-        });
-      }
-
       let domainHostname: string | null = null;
       if (input.domainId) {
         if (ctx.workspace.plan !== "PRO") {
@@ -101,6 +108,13 @@ export const shortlinkRouter = createTRPCRouter({
             message: "Selected custom domain is not configured as a shortlink domain.",
           });
         }
+        if (ownedDomain.status !== "ACTIVE") {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              "Wait for this custom shortlink domain to finish DNS/SSL verification before creating links on it.",
+          });
+        }
         domainHostname = ownedDomain.hostname.toLowerCase();
       }
 
@@ -123,6 +137,19 @@ export const shortlinkRouter = createTRPCRouter({
         }
       }
 
+      try {
+        await assertSafeRedirectDestination({
+          destinationUrl: input.destinationUrl,
+          title: input.title,
+          db: ctx.db,
+        });
+      } catch (error) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: error instanceof Error ? error.message : "Destination URL is not permitted.",
+        });
+      }
+
       // Mandatory Google Web Risk check on destination URL
       const scan = await scanOutboundUrl(input.destinationUrl, { db: ctx.db });
       const enforceWebRisk = await isFeatureEnabled("web_risk_enforce_block", ctx.db);
@@ -133,10 +160,11 @@ export const shortlinkRouter = createTRPCRouter({
         });
       }
 
-      let code: string;
-      if (input.code && input.code.trim().length > 0) {
+      const requestedCustomCode = input.code?.trim() ? input.code.trim() : null;
+      let validatedCustomCode: string | null = null;
+      if (requestedCustomCode) {
         try {
-          code = await normalizeAndValidateShortCode(input.code, {
+          validatedCustomCode = await normalizeAndValidateShortCode(requestedCustomCode, {
             db: ctx.db,
             checkReserved: !input.domainId,
           });
@@ -146,51 +174,96 @@ export const shortlinkRouter = createTRPCRouter({
             message: error instanceof Error ? error.message : "Invalid short code.",
           });
         }
+      }
 
-        const conflictCond = input.domainId
-          ? and(eq(shortLinks.domainId, input.domainId), eq(shortLinks.code, code))
-          : and(isNull(shortLinks.domainId), eq(shortLinks.code, code));
+      const maxAttempts = validatedCustomCode ? 1 : env.SHORTLINK_CODE_GEN_MAX_ATTEMPTS;
+      let created: typeof shortLinks.$inferSelect | null = null;
 
-        const [existing] = await ctx.db
-          .select({ id: shortLinks.id })
-          .from(shortLinks)
-          .where(conflictCond)
-          .limit(1);
-        if (existing) {
-          throw new TRPCError({
-            code: "CONFLICT",
-            message: "That short code is already in use.",
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const candidateCode =
+          validatedCustomCode ??
+          generateRandomShortCode(
+            attempt === 0
+              ? env.SHORTLINK_DEFAULT_CODE_LENGTH
+              : Math.min(env.SHORTLINK_CODE_MAX_LENGTH, env.SHORTLINK_DEFAULT_CODE_LENGTH + attempt)
+          );
+
+        try {
+          created = await ctx.db.transaction(async (tx) => {
+            await tx
+              .select({ id: workspaces.id })
+              .from(workspaces)
+              .where(eq(workspaces.id, ctx.workspace.id))
+              .for("update");
+
+            const [countRow] = await tx
+              .select({ total: count() })
+              .from(shortLinks)
+              .where(eq(shortLinks.workspaceId, ctx.workspace.id));
+
+            if (Number(countRow?.total ?? 0) >= env.MAX_SHORTLINKS_PER_WORKSPACE) {
+              throw new TRPCError({
+                code: "FORBIDDEN",
+                message: `Workspaces support up to ${env.MAX_SHORTLINKS_PER_WORKSPACE} shortlinks.`,
+              });
+            }
+
+            const conflictCond = input.domainId
+              ? and(eq(shortLinks.domainId, input.domainId), eq(shortLinks.code, candidateCode))
+              : and(isNull(shortLinks.domainId), eq(shortLinks.code, candidateCode));
+
+            const [existing] = await tx
+              .select({ id: shortLinks.id })
+              .from(shortLinks)
+              .where(conflictCond)
+              .limit(1);
+
+            if (existing) {
+              throw new TRPCError({
+                code: "CONFLICT",
+                message: "That short code is already in use.",
+              });
+            }
+
+            const [row] = await tx
+              .insert(shortLinks)
+              .values({
+                workspaceId: ctx.workspace.id,
+                profileId: input.profileId ?? null,
+                domainId: input.domainId ?? null,
+                code: candidateCode,
+                title: input.title || candidateCode,
+                destinationUrl: input.destinationUrl,
+                lastVerdict: scan.verdict,
+                isActive: true,
+              })
+              .returning();
+            return row;
           });
-        }
-      } else {
-        code = generateRandomShortCode(7);
-        for (let attempt = 0; attempt < 5; attempt++) {
-          const conflictCond = input.domainId
-            ? and(eq(shortLinks.domainId, input.domainId), eq(shortLinks.code, code))
-            : and(isNull(shortLinks.domainId), eq(shortLinks.code, code));
-          const [existing] = await ctx.db
-            .select({ id: shortLinks.id })
-            .from(shortLinks)
-            .where(conflictCond)
-            .limit(1);
-          if (!existing) break;
-          code = generateRandomShortCode(8);
+          break;
+        } catch (error) {
+          const isCodeCollision =
+            (error instanceof TRPCError && error.code === "CONFLICT") ||
+            isUniqueViolation(error);
+          if (isCodeCollision && !validatedCustomCode && attempt < maxAttempts - 1) {
+            continue;
+          }
+          if (isCodeCollision) {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "That short code is already in use.",
+            });
+          }
+          throw error;
         }
       }
 
-      const [created] = await ctx.db
-        .insert(shortLinks)
-        .values({
-          workspaceId: ctx.workspace.id,
-          profileId: input.profileId ?? null,
-          domainId: input.domainId ?? null,
-          code,
-          title: input.title || code,
-          destinationUrl: input.destinationUrl,
-          lastVerdict: scan.verdict,
-          isActive: true,
-        })
-        .returning();
+      if (!created) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Could not generate a unique shortlink code. Please try again.",
+        });
+      }
 
       return {
         ...created,
@@ -249,6 +322,23 @@ export const shortlinkRouter = createTRPCRouter({
         }
       }
 
+      const nextTitle = input.title !== undefined ? input.title : existing.title;
+      const nextDestination = input.destinationUrl ?? existing.destinationUrl;
+      if (input.destinationUrl !== undefined || input.title !== undefined) {
+        try {
+          await assertSafeRedirectDestination({
+            destinationUrl: nextDestination,
+            title: nextTitle,
+            db: ctx.db,
+          });
+        } catch (error) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: error instanceof Error ? error.message : "Destination URL is not permitted.",
+          });
+        }
+      }
+
       let nextVerdict = existing.lastVerdict;
       if (input.destinationUrl && input.destinationUrl !== existing.destinationUrl) {
         const scan = await scanOutboundUrl(input.destinationUrl, { db: ctx.db });
@@ -265,8 +355,8 @@ export const shortlinkRouter = createTRPCRouter({
       const [updated] = await ctx.db
         .update(shortLinks)
         .set({
-          title: input.title !== undefined ? input.title : existing.title,
-          destinationUrl: input.destinationUrl ?? existing.destinationUrl,
+          title: nextTitle,
+          destinationUrl: nextDestination,
           isActive: input.isActive !== undefined ? input.isActive : existing.isActive,
           profileId: input.profileId !== undefined ? input.profileId : existing.profileId,
           lastVerdict: nextVerdict,

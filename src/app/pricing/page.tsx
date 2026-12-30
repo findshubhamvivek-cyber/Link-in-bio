@@ -78,6 +78,9 @@ export default async function PricingPage() {
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-6 py-8 text-xs text-[var(--color-ink-secondary)]">
           <span>&copy; {new Date().getUTCFullYear()} {env.LEGAL_ENTITY_NAME}</span>
           <nav className="flex flex-wrap items-center gap-5" aria-label="Footer">
+            <Link href="/tools" className="hover:text-[var(--color-ink)] hover:underline">
+              Free tools
+            </Link>
             <Link href="/pricing" className="hover:text-[var(--color-ink)] hover:underline">
               Pricing
             </Link>

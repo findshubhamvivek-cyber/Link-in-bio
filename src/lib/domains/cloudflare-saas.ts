@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type Redis from "ioredis";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
@@ -6,13 +6,14 @@ import { customDomains } from "@/db/schema";
 import { markDomainDirty } from "@/lib/cache/purge-batcher";
 import { logger } from "@/lib/logger";
 import { getCacheRedis } from "@/lib/redis";
+import { matchesSlugWatchlist } from "@/lib/trust/slug";
 
 const DOMAIN_CACHE_PREFIX = "cd:";
 const NEGATIVE_SENTINEL = "__NONE__";
 
 const IPV4_REGEX = /^\d{1,3}(\.\d{1,3}){3}$/;
 const LABEL_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const TLD_REGEX = /^[a-z]{2,63}$|^xn--[a-z0-9-]{2,59}$/;
+const TLD_REGEX = /^[a-z]{2,63}$/;
 const BLOCKED_TLDS = new Set(["localhost", "local", "internal", "lan", "arpa", "invalid", "test"]);
 
 export interface CachedCustomDomain {
@@ -36,7 +37,26 @@ export interface CloudflareCustomHostnameResult {
 
 export function stripPortAndNormalizeHost(raw: string | null | undefined): string {
   if (!raw) return "";
-  return raw.split(":")[0]?.trim().toLowerCase().replace(/\.+$/, "") ?? "";
+  // X-Forwarded-Host may contain comma-separated proxy hops; take the client-facing first host
+  const first = raw.split(",")[0]?.trim().toLowerCase() ?? "";
+  if (!first) return "";
+
+  // Bracketed IPv6 literal with optional port: [::1]:3000 -> [::1]
+  if (first.startsWith("[")) {
+    const closeIdx = first.indexOf("]");
+    if (closeIdx !== -1) {
+      return first.slice(0, closeIdx + 1);
+    }
+    return first;
+  }
+
+  // Unbracketed IPv6 contains multiple colons — do not strip at first colon
+  const firstColon = first.indexOf(":");
+  const lastColon = first.lastIndexOf(":");
+  const hostWithoutPort =
+    firstColon !== -1 && firstColon === lastColon ? first.slice(0, firstColon) : first;
+
+  return hostWithoutPort.trim().replace(/\.+$/, "");
 }
 
 export function getCnameTargetHost(): string {
@@ -46,7 +66,8 @@ export function getCnameTargetHost(): string {
 
 /**
  * Validates and normalizes a creator custom domain hostname (RFC 1123 FQDN).
- * Blocks IPs, wildcards, localhost/internal TLDs, and platform hosts.
+ * Blocks IPs, wildcards, punycode/IDN homoglyphs, localhost/internal TLDs,
+ * platform/CDN hosts, and protected brand watchlist labels.
  */
 export function normalizeAndValidateHostname(raw: string): string {
   const cleaned = raw
@@ -54,7 +75,7 @@ export function normalizeAndValidateHostname(raw: string): string {
     .toLowerCase()
     .replace(/^https?:\/\//, "")
     .split("/")[0]
-    .split(":")[0]
+    .replace(/:\d+$/, "")
     .replace(/\.+$/, "");
 
   if (!cleaned || cleaned.length > 253) {
@@ -72,6 +93,9 @@ export function normalizeAndValidateHostname(raw: string): string {
     throw new Error("Domain must include a valid domain and TLD.");
   }
   for (const label of labels) {
+    if (label.startsWith("xn--")) {
+      throw new Error("Punycode (xn--) custom domains are not allowed.");
+    }
     if (!LABEL_REGEX.test(label)) {
       throw new Error("Domain contains invalid characters or label boundaries.");
     }
@@ -81,11 +105,27 @@ export function normalizeAndValidateHostname(raw: string): string {
     throw new Error("Use a public domain name with a valid top-level domain.");
   }
 
+  for (const label of labels.slice(0, -1)) {
+    if (matchesSlugWatchlist(label)) {
+      throw new Error("That domain matches a protected brand watchlist pattern.");
+    }
+  }
+
   const env = getEnv();
+  let s3PublicHost = "";
+  if (env.S3_PUBLIC_BASE_URL) {
+    try {
+      s3PublicHost = stripPortAndNormalizeHost(new URL(env.S3_PUBLIC_BASE_URL).hostname);
+    } catch {
+      s3PublicHost = "";
+    }
+  }
+
   const reservedHosts = [
     stripPortAndNormalizeHost(env.APP_HOST),
     stripPortAndNormalizeHost(env.PUBLIC_HOST),
     stripPortAndNormalizeHost(env.CF_SAAS_FALLBACK_ORIGIN),
+    s3PublicHost,
   ].filter(Boolean);
 
   for (const reserved of reservedHosts) {
@@ -241,6 +281,7 @@ export async function createCloudflareCustomHostname(
           },
         },
       }),
+      signal: AbortSignal.timeout(env.CF_PURGE_TIMEOUT_MS),
     }
   );
 
@@ -287,6 +328,7 @@ export async function getCloudflareCustomHostname(
       headers: {
         Authorization: `Bearer ${apiToken}`,
       },
+      signal: AbortSignal.timeout(env.CF_PURGE_TIMEOUT_MS),
     }
   );
 
@@ -325,6 +367,7 @@ export async function deleteCloudflareCustomHostname(
       headers: {
         Authorization: `Bearer ${apiToken}`,
       },
+      signal: AbortSignal.timeout(env.CF_PURGE_TIMEOUT_MS),
     }
   );
 
@@ -461,7 +504,7 @@ export async function syncCustomDomainStatus(
         .where(eq(customDomains.id, domain.id))
         .returning();
       await invalidateCustomDomainCache(domain.hostname, options.cacheRedis);
-      if (updated.status === "ACTIVE") {
+      if (domain.status !== updated.status || updated.status === "ACTIVE") {
         await markDomainDirty({ domainId: updated.id });
       }
       return updated;
@@ -502,7 +545,7 @@ export async function syncCustomDomainStatus(
     .returning();
 
   await invalidateCustomDomainCache(domain.hostname, options.cacheRedis);
-  if (domain.status !== updated.status && updated.status === "ACTIVE") {
+  if (domain.status !== updated.status) {
     await markDomainDirty({ domainId: updated.id });
   }
 
@@ -527,12 +570,14 @@ export async function pollPendingCustomDomains(
     return { checked: 0, activated: 0, failed: 0 };
   }
 
+  const env = getEnv();
   const db = options.db ?? getDb();
   const pending = await db
     .select({ id: customDomains.id })
     .from(customDomains)
     .where(inArray(customDomains.status, ["PENDING_DNS", "PENDING_SSL"]))
-    .limit(100);
+    .orderBy(sql`${customDomains.lastCheckedAt} ASC NULLS FIRST`, asc(customDomains.createdAt))
+    .limit(env.DOMAIN_VERIFY_BATCH_SIZE);
 
   let checked = 0;
   let activated = 0;

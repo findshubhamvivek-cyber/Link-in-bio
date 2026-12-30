@@ -34,13 +34,31 @@ export function buildFormSubmissionsCsv(
     createdAt: Date | string;
   }>
 ): string {
-  const fieldIds = fieldDefs.map((f) => f.id);
+  const knownIds = new Set(fieldDefs.map((f) => f.id));
+  const historicalExtraIds: string[] = [];
+  const seenExtras = new Set<string>();
+
+  for (const row of rows) {
+    if (!row.answers || typeof row.answers !== "object") continue;
+    for (const key of Object.keys(row.answers)) {
+      if (!knownIds.has(key) && !seenExtras.has(key) && key !== "email") {
+        seenExtras.add(key);
+        historicalExtraIds.push(key);
+      }
+    }
+  }
+
+  const allColumns: Array<{ id: string; label: string }> = [
+    ...fieldDefs.map((f) => ({ id: f.id, label: f.label })),
+    ...historicalExtraIds.map((id) => ({ id, label: id })),
+  ];
+
   const headers = [
     "submission_id",
     "submitted_at",
     "source",
     "email",
-    ...fieldDefs.map((f) => f.label),
+    ...allColumns.map((col) => col.label),
   ];
 
   const lines: string[] = [headers.map((h) => escapeFormulaSafeCsvCell(h)).join(",")];
@@ -53,7 +71,7 @@ export function buildFormSubmissionsCsv(
       createdIso,
       row.sourceType,
       row.email ?? "",
-      ...fieldIds.map((id) => row.answers?.[id] ?? ""),
+      ...allColumns.map((col) => row.answers?.[col.id] ?? ""),
     ];
     lines.push(cells.map((c) => escapeFormulaSafeCsvCell(c)).join(","));
   }

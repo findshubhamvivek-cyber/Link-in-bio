@@ -1,16 +1,38 @@
-import { eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type Redis from "ioredis";
 import QRCode from "qrcode";
 import sharp from "sharp";
 import { DESIGN_TOKENS } from "@/config/design-tokens";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
-import { customDomains, profiles, qrCodes, shortLinks, workspaces } from "@/db/schema";
-import { enqueueServerAnalyticsEvent } from "@/lib/analytics/beacon";
+import {
+  blocks,
+  customDomains,
+  profiles,
+  qrCodes,
+  shortLinks,
+  uploads,
+  users,
+  workspaces,
+} from "@/db/schema";
+import {
+  enqueueServerAnalyticsEvent,
+  shouldCountServerRedirectHit,
+} from "@/lib/analytics/beacon";
+import { isBlockContainerPubliclyVisible } from "@/lib/blocks/public-access";
 import { logger } from "@/lib/logger";
 import { renderUnavailableHtml } from "@/lib/renderer/html";
-import { migrateQrDesign, type QrDesignConfig } from "@/lib/schemas/growth-tools";
+import {
+  getQrStyleCatalog,
+  migrateQrDesign,
+  type QrDesignConfig,
+} from "@/lib/schemas/growth-tools";
 import { buildShortLinkPublicUrl } from "@/lib/shortlinks/service";
+import {
+  createR2StorageAdapter,
+  isStorageConfigured,
+  type ObjectStorageAdapter,
+} from "@/lib/storage/s3";
 import { isUnsafeVerdict } from "@/lib/trust/web-risk";
 import { isWorkspaceFullAccess } from "@/server/trpc/routers/workspace";
 
@@ -81,6 +103,79 @@ export function evaluateQrContrast(
   };
 }
 
+/**
+ * Loads a workspace-owned public logo upload from R2, enforces `QR_LOGO_MAX_BYTES` and
+ * `UPLOAD_MAX_INPUT_PIXELS`, resizes to a clean 160x160 PNG, and returns an inline data URI
+ * safe for embedding inside standalone SVG and Sharp PNG exports.
+ */
+export async function resolveQrLogoDataUri(input: {
+  db: Database;
+  workspaceId: string;
+  logoUploadId: string | null | undefined;
+  storage?: ObjectStorageAdapter | null;
+}): Promise<string | null> {
+  if (!input.logoUploadId) return null;
+
+  const [upload] = await input.db
+    .select({
+      id: uploads.id,
+      r2Key: uploads.r2Key,
+      variants: uploads.variants,
+      isPrivate: uploads.isPrivate,
+      status: uploads.status,
+      size: uploads.size,
+    })
+    .from(uploads)
+    .where(
+      and(
+        eq(uploads.id, input.logoUploadId),
+        eq(uploads.workspaceId, input.workspaceId),
+        eq(uploads.isPrivate, false)
+      )
+    )
+    .limit(1);
+
+  if (!upload || upload.status === "FAILED") {
+    return null;
+  }
+
+  const storage =
+    input.storage !== undefined
+      ? input.storage
+      : isStorageConfigured()
+        ? createR2StorageAdapter()
+        : null;
+  if (!storage) {
+    return null;
+  }
+
+  const env = getEnv();
+  const preferredKey = upload.variants?.sm?.r2Key ?? upload.r2Key;
+  if (!preferredKey) return null;
+
+  try {
+    const rawBuf = await storage.getObjectBuffer(preferredKey);
+    if (rawBuf.byteLength === 0 || rawBuf.byteLength > env.QR_LOGO_MAX_BYTES) {
+      logger.warn(
+        { uploadId: upload.id, bytes: rawBuf.byteLength, limit: env.QR_LOGO_MAX_BYTES },
+        "QR center logo exceeded byte bounds"
+      );
+      return null;
+    }
+
+    const pngBuf = await sharp(rawBuf, { limitInputPixels: env.UPLOAD_MAX_INPUT_PIXELS })
+      .rotate()
+      .resize({ width: 160, height: 160, fit: "cover" })
+      .png({ compressionLevel: 9 })
+      .toBuffer();
+
+    return `data:image/png;base64,${pngBuf.toString("base64")}`;
+  } catch (error) {
+    logger.warn({ err: error, uploadId: upload.id }, "Could not load QR center logo from storage");
+    return null;
+  }
+}
+
 function isInsideFinderZone(row: number, col: number, size: number): boolean {
   const inTopLeft = row < 7 && col < 7;
   const inTopRight = row < 7 && col >= size - 7;
@@ -137,6 +232,7 @@ export function buildQrSvg(
   options: { logoDataUri?: string | null } = {}
 ): string {
   const design = migrateQrDesign(rawDesign);
+  const catalog = getQrStyleCatalog();
   const hasCenterCutout = Boolean(options.logoDataUri);
   const qr = QRCode.create(contentUrl.trim() || "/", {
     errorCorrectionLevel: hasCenterCutout ? "H" : "M",
@@ -236,12 +332,14 @@ export function buildQrSvg(
   }
 
   let frameMarkup = "";
-  const label = (design.frameLabel ?? "").trim() || "Scan to open";
+  const label = (design.frameLabel ?? "").trim() || catalog.defaults.frameLabel;
   if (design.frameStyle === "pill_bottom") {
-    const pillW = Math.min(totalWidth - 40, Math.max(160, label.length * 11 + 48));
+    const maxPillW = Math.max(160, totalWidth - 36);
+    const pillW = Math.min(maxPillW, Math.max(160, Math.ceil(label.length * 10.5) + 52));
     const pillX = (totalWidth - pillW) / 2;
     const pillY = offsetY + qrBoxSize + 8;
-    frameMarkup = `<rect x="${pillX}" y="${pillY}" width="${pillW}" height="38" rx="19" fill="${fillRef}"/><text x="${totalWidth / 2}" y="${pillY + 24}" text-anchor="middle" fill="${escapeXml(design.bgColor)}" font-family="${escapeXml(DESIGN_TOKENS.fontSans)}" font-size="16" font-weight="700">${escapeXml(label)}</text>`;
+    const pillFontSize = pillW >= maxPillW && label.length > 22 ? 14 : 16;
+    frameMarkup = `<rect x="${pillX}" y="${pillY}" width="${pillW}" height="38" rx="19" fill="${fillRef}"/><text x="${totalWidth / 2}" y="${pillY + 24}" text-anchor="middle" fill="${escapeXml(design.bgColor)}" font-family="${escapeXml(DESIGN_TOKENS.fontSans)}" font-size="${pillFontSize}" font-weight="700">${escapeXml(label)}</text>`;
   } else if (design.frameStyle === "card_badge") {
     const textY = offsetY + qrBoxSize + 36;
     frameMarkup = `<rect x="4" y="4" width="${totalWidth - 8}" height="${totalHeight - 8}" rx="28" fill="none" stroke="${escapeXml(design.fgColor)}" stroke-opacity="0.18" stroke-width="3"/><text x="${totalWidth / 2}" y="${textY}" text-anchor="middle" fill="${escapeXml(design.fgColor)}" font-family="${escapeXml(DESIGN_TOKENS.fontSans)}" font-size="18" font-weight="700">${escapeXml(label)}</text>`;
@@ -255,8 +353,12 @@ export async function renderQrPngBuffer(
   design: QrDesignConfig,
   options: { width?: number; logoDataUri?: string | null } = {}
 ): Promise<Buffer> {
+  const { pngExport } = getQrStyleCatalog();
   const svg = buildQrSvg(contentUrl, design, { logoDataUri: options.logoDataUri });
-  const targetWidth = Math.min(2048, Math.max(256, options.width ?? 1024));
+  const targetWidth = Math.min(
+    pngExport.maxWidth,
+    Math.max(pngExport.minWidth, options.width ?? pngExport.defaultWidth)
+  );
   return sharp(Buffer.from(svg, "utf-8")).resize(targetWidth).png().toBuffer();
 }
 
@@ -267,9 +369,10 @@ export function buildDynamicQrPublicUrl(shortCode: string): string {
 
 /**
  * Handles GET /q/[code] for dynamic QR codes.
- * - Resolves live destination URL (profile, shortlink, or custom URL).
+ * - Resolves live destination URL (PROFILE, BLOCK, SHORTLINK, or CUSTOM_URL).
+ * - Rejects soft-deleted owners, suspended profiles, and hidden/gated block bypasses.
  * - Continues redirecting in LITE mode per v1.1 §2.4 so printed QR materials never break.
- * - Increments scan_count and enqueues QR_SCAN event into Redis analytics pipeline.
+ * - Applies bot filtering + 30-min Redis dedup before incrementing scan_count or enqueueing analytics.
  */
 export async function handleDynamicQrRedirect(
   request: Request,
@@ -277,6 +380,7 @@ export async function handleDynamicQrRedirect(
   options: {
     db?: Database;
     now?: Date;
+    cacheRedis?: Redis;
     queueRedis?: Redis;
     analyticsListKey?: string;
   } = {}
@@ -286,7 +390,7 @@ export async function handleDynamicQrRedirect(
   const now = options.now ?? new Date();
   const code = rawCode.trim().toLowerCase();
 
-  if (!code || code.length > 64) {
+  if (!code || code.length > env.SHORTLINK_CODE_MAX_LENGTH) {
     return new Response("Not found", {
       status: 404,
       headers: {
@@ -300,13 +404,20 @@ export async function handleDynamicQrRedirect(
     .select({
       qr: qrCodes,
       workspace: workspaces,
+      ownerDeletedAt: users.deletedAt,
     })
     .from(qrCodes)
     .innerJoin(workspaces, eq(workspaces.id, qrCodes.workspaceId))
+    .innerJoin(users, eq(users.id, workspaces.ownerId))
     .where(eq(qrCodes.shortCode, code))
     .limit(1);
 
-  if (!record || !record.qr.isDynamic || record.workspace.subscriptionStatus === "PROSPECT") {
+  if (
+    !record ||
+    !record.qr.isDynamic ||
+    record.ownerDeletedAt ||
+    record.workspace.subscriptionStatus === "PROSPECT"
+  ) {
     return new Response("Not found", {
       status: 404,
       headers: {
@@ -350,6 +461,63 @@ export async function handleDynamicQrRedirect(
       });
     }
     resolvedUrl = `${env.PUBLIC_URL.replace(/\/$/, "")}/${encodeURIComponent(profileRow.slug)}`;
+  } else if (record.qr.targetType === "BLOCK" && record.qr.blockId) {
+    const [blockRow] = await db
+      .select({
+        block: blocks,
+        profile: profiles,
+      })
+      .from(blocks)
+      .innerJoin(profiles, eq(profiles.id, blocks.profileId))
+      .where(
+        and(
+          eq(blocks.id, record.qr.blockId),
+          eq(blocks.isHidden, false),
+          isNull(blocks.deletedAt)
+        )
+      )
+      .limit(1);
+
+    if (
+      !blockRow ||
+      !(await isBlockContainerPubliclyVisible(db, blockRow.block, now))
+    ) {
+      return new Response("Not found", {
+        status: 404,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+    if (blockRow.profile.workspaceId !== record.qr.workspaceId) {
+      return new Response("Not found", {
+        status: 404,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+    if (blockRow.profile.isSuspended) {
+      return new Response(renderUnavailableHtml(env.APP_NAME), {
+        status: 451,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "private, no-store",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
+      });
+    }
+
+    analyticsProfileId = blockRow.profile.id;
+    const profileUrl = `${env.PUBLIC_URL.replace(/\/$/, "")}/${encodeURIComponent(blockRow.profile.slug)}`;
+    // Never bypass access gates on a gated block — send visitors to the bio page so the gate runs
+    const isDirectHttpUrl =
+      !blockRow.block.gateConfig &&
+      blockRow.block.url &&
+      (blockRow.block.url.startsWith("https://") || blockRow.block.url.startsWith("http://"));
+    resolvedUrl = isDirectHttpUrl ? blockRow.block.url! : profileUrl;
   } else if (record.qr.targetType === "SHORTLINK" && record.qr.shortLinkId) {
     const [linkRow] = await db
       .select({
@@ -380,34 +548,58 @@ export async function handleDynamicQrRedirect(
         },
       });
     }
-    resolvedUrl =
-      linkRow.link.destinationUrl ||
-      buildShortLinkPublicUrl(linkRow.link.code, linkRow.domain?.hostname ?? null);
+    const activeCustomHost =
+      linkRow.domain?.status === "ACTIVE" && record.workspace.plan === "PRO"
+        ? linkRow.domain.hostname
+        : null;
+    resolvedUrl = buildShortLinkPublicUrl(linkRow.link.code, activeCustomHost);
     analyticsProfileId = analyticsProfileId ?? linkRow.link.profileId;
   }
 
-  await db
-    .update(qrCodes)
-    .set({
-      scanCount: sql`${qrCodes.scanCount} + 1`,
-      updatedAt: now,
-    })
-    .where(eq(qrCodes.id, record.qr.id));
+  const shouldCount = await shouldCountServerRedirectHit({
+    eventType: "QR_SCAN",
+    targetKey: record.qr.id,
+    headers: request.headers,
+    now,
+    cacheRedis: options.cacheRedis,
+  });
 
-  if (analyticsProfileId) {
-    const pageMode = isWorkspaceFullAccess(record.workspace, now) ? "FULL" : "LITE";
-    await enqueueServerAnalyticsEvent({
-      profileId: analyticsProfileId,
-      eventType: "QR_SCAN",
-      targetId: record.qr.id,
-      pageMode,
-      headers: request.headers,
-      now,
-      queueRedis: options.queueRedis,
-      listKey: options.analyticsListKey,
-    }).catch((err) => {
-      logger.warn({ err, qrCodeId: record.qr.id }, "QR scan analytics enqueue failed");
-    });
+  if (shouldCount) {
+    await db
+      .update(qrCodes)
+      .set({
+        scanCount: sql`${qrCodes.scanCount} + 1`,
+        updatedAt: now,
+      })
+      .where(eq(qrCodes.id, record.qr.id));
+
+    if (!analyticsProfileId) {
+      const [primaryProfile] = await db
+        .select({ id: profiles.id })
+        .from(profiles)
+        .where(eq(profiles.workspaceId, record.workspace.id))
+        .orderBy(asc(profiles.createdAt))
+        .limit(1);
+      analyticsProfileId = primaryProfile?.id ?? null;
+    }
+
+    if (analyticsProfileId) {
+      const pageMode = isWorkspaceFullAccess(record.workspace, now) ? "FULL" : "LITE";
+      await enqueueServerAnalyticsEvent({
+        profileId: analyticsProfileId,
+        eventType: "QR_SCAN",
+        targetId: record.qr.id,
+        pageMode,
+        headers: request.headers,
+        now,
+        cacheRedis: options.cacheRedis,
+        queueRedis: options.queueRedis,
+        listKey: options.analyticsListKey,
+        alreadyDeduplicated: true,
+      }).catch((err) => {
+        logger.warn({ err, qrCodeId: record.qr.id }, "QR scan analytics enqueue failed");
+      });
+    }
   }
 
   return new Response(null, {

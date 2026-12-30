@@ -1,0 +1,137 @@
+[
+  {
+    "id": "qr-code-generator",
+    "slug": "qr-code-generator",
+    "name": "Free QR Code Generator",
+    "shortName": "QR Code Generator",
+    "category": "Growth & Print",
+    "tagline": "Create crisp, high-contrast styled QR codes in SVG and PNG without watermarks or sign-up.",
+    "seoTitle": "Free Custom QR Code Generator (SVG & PNG)",
+    "seoDescription": "Generate print-ready custom QR codes with module shapes, gradients, frames, and live WCAG scan contrast checks. Download clean SVG or PNG files free.",
+    "icon": "qr-code",
+    "ctaHeading": "Want editable dynamic QR codes with scan analytics?",
+    "ctaBody": "Update the destination anytime without reprinting posters, menus, or packaging.",
+    "faqs": [
+      {
+        "question": "Do QR codes created here expire?",
+        "answer": "No. Static QR codes encode your destination URL directly inside the graphic, so they keep scanning forever with zero watermarks."
+      },
+      {
+        "question": "Should I download SVG or PNG?",
+        "answer": "Use SVG for print materials, stickers, and packaging because vectors scale cleanly to any size. Use PNG for quick sharing on slides, social posts, or messaging apps."
+      },
+      {
+        "question": "Why does scan contrast matter?",
+        "answer": "Phone cameras rely on contrast between dark modules and the background. Aim for at least a 3:1 contrast ratio so your code scans reliably in dim lighting."
+      }
+    ]
+  },
+  {
+    "id": "utm-builder",
+    "slug": "utm-builder",
+    "name": "UTM Campaign Link Builder",
+    "shortName": "UTM Builder",
+    "category": "Analytics",
+    "tagline": "Build clean, consistent UTM tracking links for social bios, newsletters, podcasts, and sponsorships.",
+    "seoTitle": "Free UTM Link Builder for Creators & Campaigns",
+    "seoDescription": "Create properly formatted UTM tracking URLs with creator channel presets while preserving existing query parameters and hash fragments.",
+    "icon": "link-2",
+    "ctaHeading": "Track link clicks automatically without messy query strings",
+    "ctaBody": "Publish branded short links and a lightweight bio page with built-in privacy-friendly analytics.",
+    "faqs": [
+      {
+        "question": "Which UTM parameters are required?",
+        "answer": "Start with utm_source (where traffic comes from, such as instagram) and utm_medium (channel type, such as social_bio). Add utm_campaign to group clicks for a launch or sponsor."
+      },
+      {
+        "question": "Will UTM parameters break existing query strings or #anchors?",
+        "answer": "No. This builder parses your URL safely, merges UTM parameters alongside existing query parameters, and keeps any #section hash intact at the end."
+      },
+      {
+        "question": "Should I use lowercase for UTM values?",
+        "answer": "Yes. Analytics tools treat Instagram and instagram as separate sources. Keep UTM values lowercase with underscores or hyphens for clean reporting."
+      }
+    ]
+  },
+  {
+    "id": "bio-link-checker",
+    "slug": "bio-link-checker",
+    "name": "Bio Link & Open Graph Checker",
+    "shortName": "Bio Link Checker",
+    "category": "SEO & Trust",
+    "tagline": "Inspect redirect chains, HTTP status, HTTPS security, and Open Graph / Twitter Card previews before sharing a link.",
+    "seoTitle": "Free Bio Link & Open Graph Preview Checker",
+    "seoDescription": "Audit any public URL for HTTP status, redirect hops, response speed, canonical tags, Open Graph social preview cards, and link safety.",
+    "icon": "shield-check",
+    "ctaHeading": "Keep every link on your bio page healthy automatically",
+    "ctaBody": "Automatically check outbound links for safety and serve fast, edge-cached plain HTML to social in-app browsers.",
+    "faqs": [
+      {
+        "question": "What does the Bio Link Checker inspect?",
+        "answer": "It traces public redirect hops, checks HTTP status and HTTPS usage, measures latency, extracts Open Graph and Twitter Card preview tags, and checks local platform safety rules."
+      },
+      {
+        "question": "Why are some links blocked from inspection?",
+        "answer": "For security, private networks, local addresses, non-standard ports, and restricted hosts are blocked to prevent server-side request forgery."
+      },
+      {
+        "question": "Why does my social preview look outdated on Instagram or X?",
+        "answer": "Social platforms cache Open Graph title, description, and image tags. Make sure your og:image uses an absolute HTTPS URL and verify it renders properly here first."
+      }
+    ]
+  },
+  {
+    "id": "vcard-generator",
+    "slug": "vcard-generator",
+    "name": "Digital Business Card (vCard) Generator",
+    "shortName": "vCard Generator",
+    "category": "Networking",
+    "tagline": "Generate a standard RFC 6350 / vCard 3.0 (.vcf) contact file that works on iOS, Android, and desktop address books.",
+    "seoTitle": "Free Digital Business Card (vCard .vcf) Generator",
+    "seoDescription": "Create and download a clean .vcf digital business card with your name, role, phone, email, website, and notes. Runs locally in your browser with zero sign-up.",
+    "icon": "contact",
+    "ctaHeading": "Host a live one-tap contact card on your own link-in-bio",
+    "ctaBody": "Let clients save your latest details directly from your profile URL or printed QR code.",
+    "faqs": [
+      {
+        "question": "Is my contact information stored on a server?",
+        "answer": "No. Your .vcf digital business card is generated directly in your browser and downloaded straight to your device."
+      },
+      {
+        "question": "Which devices open .vcf files?",
+        "answer": "Standard vCard 3.0 (.vcf) files open natively in Apple Contacts on iOS and macOS, Google Contacts on Android, and Microsoft Outlook."
+      },
+      {
+        "question": "Can I share this vCard via a QR code?",
+        "answer": "Yes. Host your live profile on Linklease to get a dedicated /vcf link that you can pair with a dynamic QR code on business cards and event badges."
+      }
+    ]
+  },
+  {
+    "id": "username-checker",
+    "slug": "username-checker",
+    "name": "Bio Handle & Username Checker",
+    "shortName": "Username Checker",
+    "category": "Branding",
+    "tagline": "Check instant handle availability, validate ASCII/URL formatting rules, and discover clean alternatives.",
+    "seoTitle": "Free Link-in-Bio Handle & Username Availability Checker",
+    "seoDescription": "Check whether your desired creator handle is available right now, verify handle rules, and get instant clean username suggestions.",
+    "icon": "at-sign",
+    "ctaHeading": "Claim your handle before someone else takes it",
+    "ctaBody": "Launch a fast, lightweight bio page in minutes with a free trial and no card required.",
+    "faqs": [
+      {
+        "question": "What characters are allowed in a handle?",
+        "answer": "Handles use lowercase ASCII letters, numbers, hyphens, or underscores, and must start and end with a letter or number without consecutive separators."
+      },
+      {
+        "question": "Why are some handles marked reserved?",
+        "answer": "System routes (such as pricing, tools, support, and dashboard) and protected brand prefixes are reserved to keep links predictable and safe."
+      },
+      {
+        "question": "What happens if I rename my handle later?",
+        "answer": "Previous handles automatically redirect to your new handle for a grace period so printed QR codes and old social bios keep working."
+      }
+    ]
+  }
+]

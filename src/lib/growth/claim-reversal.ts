@@ -1,16 +1,24 @@
-import { eq, inArray } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, ne } from "drizzle-orm";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
 import {
   adminAuditLog,
+  aiEditSessions,
   blocks,
   customDomains,
+  espConnections,
+  formSubmissions,
+  instagramConnections,
   profiles,
   promoGrants,
   prospectClaims,
+  qrCodes,
+  shortLinks,
+  slugRedirects,
   uploads,
   workspaces,
 } from "@/db/schema";
+import { getProfileLimitForTier } from "@/lib/billing/plans";
 import { markDomainDirty, markProfileDirty } from "@/lib/cache/purge-batcher";
 import { invalidateCustomDomainCache } from "@/lib/domains/cloudflare-saas";
 import {
@@ -18,6 +26,9 @@ import {
   generateOpaqueToken,
   hashOpaqueToken,
 } from "@/lib/growth/prospect-pool";
+import { removeBlockSchedulePurgeJobs } from "@/lib/scheduling/schedule-purge";
+import { migrateQrDesign } from "@/lib/schemas/growth-tools";
+import { pruneInstagramMirroredUploads } from "@/lib/storage/cleanup";
 import { hashIpDaily } from "@/lib/trust/crypto";
 
 const MS_PER_DAY = 86_400_000;
@@ -63,9 +74,13 @@ export interface ReverseProspectClaimResult {
 /**
  * Atomically reverses a CLAIMED prospect back into the prospect pool workspace:
  * - Blocks accidental reversal of paid Dodo workspaces unless `overridePaidCheck` is explicitly true
- * - Transfers profile and referenced uploads back to the prospect pool with `isNoindex = true`
- * - Detaches any custom domains bound to the profile and purges both profile & domain cache tags
- * - Deletes the claim's `promo_grants` row and reverts unsubscribed `PROMO` workspaces to `LITE`
+ * - Disconnects any Instagram OAuth connection & prunes mirrored R2 thumbnails
+ * - Transfers only exclusive (unshared) uploads back to prospect pool and strips shared private files
+ * - Detaches custom domains, shortlinks, and QR codes bound to the profile/blocks
+ * - Purges claimant-era form submissions, restores original prospectSlug, clears slug_redirects,
+ *   and removes delayed schedule-purge BullMQ jobs
+ * - Deletes the claim's `promo_grants` row and recomputes remaining valid workspace entitlements
+ *   (preserving other active promo/coupon grants or active creator trials before reverting to LITE)
  * - Marks the original `prospect_claims` row `REVERSED`, optionally issues a replacement claim link,
  *   and records an immutable `admin_audit_log` entry.
  */
@@ -129,6 +144,9 @@ export async function reverseProspectClaim(
 
     let profileRow: typeof profiles.$inferSelect | null = null;
     const detachedDomains: Array<{ id: string; hostname: string }> = [];
+    const scheduledBlockIds: string[] = [];
+    const slugsToPurge: string[] = [];
+    let restoredSlug = lockedClaim.prospectSlug;
 
     if (lockedClaim.profileId) {
       const [prof] = await tx
@@ -139,16 +157,43 @@ export async function reverseProspectClaim(
       profileRow = prof ?? null;
 
       if (profileRow) {
-        // Move referenced uploads (avatar, thumbnails, private download files) back to prospect pool
+        slugsToPurge.push(profileRow.slug);
+        restoredSlug = profileRow.slug;
+
+        // Remove any Instagram OAuth connection so the old claimant's token stops syncing here
+        await tx
+          .delete(instagramConnections)
+          .where(eq(instagramConnections.profileId, profileRow.id));
+
+        // Remove any profile-scoped ESP connections so future leads on this reversed profile never sync to the old claimant
+        await tx
+          .delete(espConnections)
+          .where(eq(espConnections.profileId, profileRow.id));
+
+        // Remove any profile-scoped AI edit history created by the wrong claimant
+        await tx
+          .delete(aiEditSessions)
+          .where(eq(aiEditSessions.profileId, profileRow.id));
+
+        // Gather blocks to inspect uploads, schedules, and QR bindings
         const profileBlocks = await tx
           .select({
+            id: blocks.id,
             thumbnailUploadId: blocks.thumbnailUploadId,
             fileUploadId: blocks.fileUploadId,
+            publishAt: blocks.publishAt,
+            unpublishAt: blocks.unpublishAt,
           })
           .from(blocks)
           .where(eq(blocks.profileId, profileRow.id));
 
-        const uploadIds = Array.from(
+        for (const b of profileBlocks) {
+          if (b.publishAt || b.unpublishAt) {
+            scheduledBlockIds.push(b.id);
+          }
+        }
+
+        const candidateUploadIds = Array.from(
           new Set(
             [
               profileRow.avatarUploadId,
@@ -158,14 +203,73 @@ export async function reverseProspectClaim(
           )
         );
 
-        if (uploadIds.length > 0) {
-          await tx
-            .update(uploads)
-            .set({ workspaceId: poolWorkspace.id })
-            .where(inArray(uploads.id, uploadIds));
+        // Only move uploads that are NOT still referenced by another profile/block/QR in the claimant's workspace
+        if (candidateUploadIds.length > 0) {
+          const sharedIds = new Set<string>();
+          if (lockedClaim.claimedWorkspaceId) {
+            const otherAvatars = await tx
+              .select({ id: profiles.avatarUploadId })
+              .from(profiles)
+              .where(
+                and(
+                  eq(profiles.workspaceId, lockedClaim.claimedWorkspaceId),
+                  ne(profiles.id, profileRow.id),
+                  inArray(profiles.avatarUploadId, candidateUploadIds)
+                )
+              );
+            const otherBlocks = await tx
+              .select({
+                thumb: blocks.thumbnailUploadId,
+                file: blocks.fileUploadId,
+              })
+              .from(blocks)
+              .innerJoin(profiles, eq(profiles.id, blocks.profileId))
+              .where(
+                and(
+                  eq(profiles.workspaceId, lockedClaim.claimedWorkspaceId),
+                  ne(blocks.profileId, profileRow.id)
+                )
+              );
+            const wsQrs = await tx
+              .select({ design: qrCodes.design })
+              .from(qrCodes)
+              .where(eq(qrCodes.workspaceId, lockedClaim.claimedWorkspaceId));
+
+            for (const row of otherAvatars) if (row.id) sharedIds.add(row.id);
+            for (const row of otherBlocks) {
+              if (row.thumb && candidateUploadIds.includes(row.thumb)) sharedIds.add(row.thumb);
+              if (row.file && candidateUploadIds.includes(row.file)) sharedIds.add(row.file);
+            }
+            for (const q of wsQrs) {
+              const logoId = migrateQrDesign(q.design).logoUploadId;
+              if (logoId && candidateUploadIds.includes(logoId)) sharedIds.add(logoId);
+            }
+          }
+
+          const exclusiveIds = candidateUploadIds.filter((id) => !sharedIds.has(id));
+          if (exclusiveIds.length > 0) {
+            await tx
+              .update(uploads)
+              .set({ workspaceId: poolWorkspace.id })
+              .where(inArray(uploads.id, exclusiveIds));
+          }
+
+          // Never leave cross-workspace private file references attached on the reversed profile
+          const sharedList = Array.from(sharedIds);
+          if (sharedList.length > 0) {
+            await tx
+              .update(blocks)
+              .set({ fileUploadId: null, updatedAt: now })
+              .where(
+                and(
+                  eq(blocks.profileId, profileRow.id),
+                  inArray(blocks.fileUploadId, sharedList)
+                )
+              );
+          }
         }
 
-        // Detach any custom domains pointing to this profile so the claimant's domain stops serving it
+        // Detach custom domains, shortlinks, and QR codes pointing to this profile or its blocks
         const boundDomains = await tx
           .update(customDomains)
           .set({ profileId: null, updatedAt: now })
@@ -173,12 +277,65 @@ export async function reverseProspectClaim(
           .returning({ id: customDomains.id, hostname: customDomains.hostname });
         detachedDomains.push(...boundDomains);
 
-        // Return profile to the private prospect pool
+        await tx
+          .update(shortLinks)
+          .set({ profileId: null, updatedAt: now })
+          .where(eq(shortLinks.profileId, profileRow.id));
+
+        await tx
+          .update(qrCodes)
+          .set({ profileId: null, blockId: null, updatedAt: now })
+          .where(eq(qrCodes.profileId, profileRow.id));
+
+        const blockIds = profileBlocks.map((b) => b.id);
+        if (blockIds.length > 0) {
+          await tx
+            .update(qrCodes)
+            .set({ blockId: null, updatedAt: now })
+            .where(inArray(qrCodes.blockId, blockIds));
+        }
+
+        // Purge form submissions collected during the wrong claimant's ownership so PII does not cross hands
+        await tx
+          .delete(formSubmissions)
+          .where(eq(formSubmissions.profileId, profileRow.id));
+
+        // Clear stale slug redirects created by the wrong claimant & restore original prospectSlug if free
+        await tx
+          .delete(slugRedirects)
+          .where(eq(slugRedirects.profileId, profileRow.id));
+
+        if (profileRow.slug !== lockedClaim.prospectSlug) {
+          const [slugTaken] = await tx
+            .select({ id: profiles.id })
+            .from(profiles)
+            .where(
+              and(
+                eq(profiles.slug, lockedClaim.prospectSlug),
+                ne(profiles.id, profileRow.id)
+              )
+            )
+            .limit(1);
+          if (!slugTaken) {
+            restoredSlug = lockedClaim.prospectSlug;
+            slugsToPurge.push(restoredSlug);
+            await tx
+              .delete(slugRedirects)
+              .where(eq(slugRedirects.oldSlug, restoredSlug));
+          }
+        }
+
+        // Return profile to the private prospect pool (stripping claimant AI wordmark & chat settings)
         await tx
           .update(profiles)
           .set({
             workspaceId: poolWorkspace.id,
+            slug: restoredSlug,
             isNoindex: true,
+            settings: {
+              showShareButton: profileRow.settings?.showShareButton ?? true,
+              showReportLink: profileRow.settings?.showReportLink ?? true,
+            },
             updatedAt: now,
           })
           .where(eq(profiles.id, profileRow.id));
@@ -192,7 +349,7 @@ export async function reverseProspectClaim(
       .returning({ id: promoGrants.id });
     const revokedPromoGrant = deletedGrants.length > 0;
 
-    // Revert unsubscribed PROMO workspace back to STARTER / LITE so revoked promo access ends immediately
+    // Recompute remaining valid entitlements before reverting unsubscribed PROMO workspace to LITE
     let downgradedWorkspaceToLite = false;
     if (
       workspaceRow &&
@@ -200,18 +357,67 @@ export async function reverseProspectClaim(
       workspaceRow.subscriptionStatus === "PROMO" &&
       !workspaceRow.dodoSubscriptionId
     ) {
-      await tx
-        .update(workspaces)
-        .set({
-          plan: "STARTER",
-          profileLimit: env.DEFAULT_STARTER_PROFILE_LIMIT,
-          subscriptionStatus: "LITE",
-          accessExpiresAt: now,
-          graceEndsAt: null,
-          updatedAt: now,
-        })
-        .where(eq(workspaces.id, workspaceRow.id));
-      downgradedWorkspaceToLite = true;
+      const [remainingGrant] = await tx
+        .select()
+        .from(promoGrants)
+        .where(
+          and(
+            eq(promoGrants.workspaceId, workspaceRow.id),
+            gt(promoGrants.grantedUntil, now)
+          )
+        )
+        .orderBy(desc(promoGrants.grantedUntil))
+        .limit(1);
+
+      if (remainingGrant) {
+        await tx
+          .update(workspaces)
+          .set({
+            plan: remainingGrant.plan,
+            profileLimit: getProfileLimitForTier(remainingGrant.plan),
+            subscriptionStatus: "PROMO",
+            accessExpiresAt: remainingGrant.grantedUntil,
+            updatedAt: now,
+          })
+          .where(eq(workspaces.id, workspaceRow.id));
+      } else {
+        const [otherProfilesRow] = await tx
+          .select({ total: count() })
+          .from(profiles)
+          .where(eq(profiles.workspaceId, workspaceRow.id));
+        const hasOwnProfiles = Number(otherProfilesRow?.total ?? 0) > 0;
+
+        const organicTrialEndsAt = new Date(
+          workspaceRow.createdAt.getTime() + env.TRIAL_DURATION_DAYS * 86_400_000
+        );
+
+        if (hasOwnProfiles && organicTrialEndsAt > now) {
+          await tx
+            .update(workspaces)
+            .set({
+              plan: "STARTER",
+              profileLimit: env.DEFAULT_STARTER_PROFILE_LIMIT,
+              subscriptionStatus: "TRIALING",
+              accessExpiresAt: organicTrialEndsAt,
+              graceEndsAt: null,
+              updatedAt: now,
+            })
+            .where(eq(workspaces.id, workspaceRow.id));
+        } else {
+          await tx
+            .update(workspaces)
+            .set({
+              plan: "STARTER",
+              profileLimit: env.DEFAULT_STARTER_PROFILE_LIMIT,
+              subscriptionStatus: "LITE",
+              accessExpiresAt: now,
+              graceEndsAt: null,
+              updatedAt: now,
+            })
+            .where(eq(workspaces.id, workspaceRow.id));
+          downgradedWorkspaceToLite = true;
+        }
+      }
     }
 
     // Mark original claim REVERSED
@@ -235,7 +441,7 @@ export async function reverseProspectClaim(
           claimTokenHash: hashOpaqueToken(rawClaimToken),
           previewTokenHash: hashOpaqueToken(rawPreviewToken),
           profileId: profileRow.id,
-          prospectSlug: profileRow.slug,
+          prospectSlug: restoredSlug,
           batchTag: lockedClaim.batchTag,
           grantPlan: lockedClaim.grantPlan,
           grantDays: lockedClaim.grantDays,
@@ -247,11 +453,12 @@ export async function reverseProspectClaim(
         .returning({ id: prospectClaims.id });
 
       const publicOrigin = env.PUBLIC_URL.replace(/\/$/, "");
+      const appOrigin = env.APP_URL.replace(/\/$/, "");
       replacement = {
         claimId: newClaim.id,
         previewUrl: `${publicOrigin}/p/${rawPreviewToken}`,
-        claimUrl: `${publicOrigin}/claim/${rawClaimToken}`,
-        removeUrl: `${publicOrigin}/claim/${rawClaimToken}/remove`,
+        claimUrl: `${appOrigin}/claim/${rawClaimToken}`,
+        removeUrl: `${appOrigin}/claim/${rawClaimToken}/remove`,
         expiresAt,
       };
     }
@@ -262,7 +469,7 @@ export async function reverseProspectClaim(
       targetType: "prospect_claim",
       targetId: lockedClaim.id,
       metadata: {
-        slug: profileRow?.slug ?? lockedClaim.prospectSlug,
+        slug: restoredSlug,
         profileId: profileRow?.id ?? null,
         previousWorkspaceId: lockedClaim.claimedWorkspaceId,
         previousUserId: lockedClaim.claimedByUserId,
@@ -279,7 +486,9 @@ export async function reverseProspectClaim(
     return {
       reversedClaimId: lockedClaim.id,
       profileId: profileRow?.id ?? null,
-      slug: profileRow?.slug ?? lockedClaim.prospectSlug,
+      slug: restoredSlug,
+      slugsToPurge: Array.from(new Set(slugsToPurge)),
+      scheduledBlockIds,
       previousWorkspaceId: lockedClaim.claimedWorkspaceId,
       previousUserId: lockedClaim.claimedByUserId,
       revokedPromoGrant,
@@ -289,9 +498,22 @@ export async function reverseProspectClaim(
     };
   });
 
-  // Purge profile + any detached custom domain caches outside the DB transaction
+  // Post-commit cleanup: prune mirrored Instagram thumbnails, remove delayed schedule jobs, and purge caches
+  if (txResult.profileId && txResult.previousWorkspaceId) {
+    await pruneInstagramMirroredUploads({
+      db,
+      workspaceId: txResult.previousWorkspaceId,
+      profileId: txResult.profileId,
+      keepR2Keys: [],
+    }).catch(() => undefined);
+  }
+  for (const blockId of txResult.scheduledBlockIds) {
+    await removeBlockSchedulePurgeJobs(blockId).catch(() => undefined);
+  }
   if (txResult.profileId) {
-    await markProfileDirty({ profileId: txResult.profileId, slug: txResult.slug });
+    for (const s of txResult.slugsToPurge) {
+      await markProfileDirty({ profileId: txResult.profileId, slug: s });
+    }
   }
   for (const dom of txResult.detachedDomains) {
     await invalidateCustomDomainCache(dom.hostname).catch(() => undefined);

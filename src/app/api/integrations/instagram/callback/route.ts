@@ -1,6 +1,8 @@
+import { and, eq, isNull } from "drizzle-orm";
 import type Redis from "ioredis";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
+import { profiles, users, workspaces } from "@/db/schema";
 import { getAuth } from "@/lib/auth";
 import {
   consumeInstagramOAuthState,
@@ -10,11 +12,20 @@ import {
 } from "@/lib/integrations/instagram";
 import type { ObjectStorageAdapter } from "@/lib/storage/s3";
 import { isFeatureEnabled } from "@/lib/trust/feature-flags";
+import { isWorkspaceFullAccess } from "@/server/trpc/routers/workspace";
+import { getInstagramSyncQueue } from "@/worker/queues";
 
-function redirectToDashboard(paramKey: "ig" | "ig_error", value: string): Response {
+function redirectToDashboard(
+  paramKey: "ig" | "ig_error",
+  value: string,
+  profileId?: string
+): Response {
   const env = getEnv();
   const target = new URL(`${env.APP_URL.replace(/\/$/, "")}/dashboard`);
   target.searchParams.set("tab", "settings");
+  if (profileId) {
+    target.searchParams.set("profileId", profileId);
+  }
   target.searchParams.set(paramKey, value);
   return new Response(null, {
     status: 302,
@@ -69,6 +80,32 @@ export async function handleInstagramOAuthCallback(
     return redirectToDashboard("ig_error", "invalid_state");
   }
 
+  // Re-verify profile ownership, active user, and full-access entitlement at callback time
+  const [ownership] = await db
+    .select({
+      profileId: profiles.id,
+      workspace: workspaces,
+    })
+    .from(profiles)
+    .innerJoin(workspaces, eq(workspaces.id, profiles.workspaceId))
+    .innerJoin(users, eq(users.id, workspaces.ownerId))
+    .where(
+      and(
+        eq(profiles.id, statePayload.profileId),
+        eq(workspaces.id, statePayload.workspaceId),
+        eq(workspaces.ownerId, userId),
+        isNull(users.deletedAt)
+      )
+    )
+    .limit(1);
+
+  if (!ownership) {
+    return redirectToDashboard("ig_error", "invalid_state");
+  }
+  if (!isWorkspaceFullAccess(ownership.workspace)) {
+    return redirectToDashboard("ig_error", "lite_mode", ownership.profileId);
+  }
+
   try {
     const tokenResult = await exchangeInstagramCodeForLongLivedToken(code, {
       fetcher: options.fetcher,
@@ -83,16 +120,27 @@ export async function handleInstagramOAuthCallback(
       db,
     });
 
-    // Best-effort initial sync so the creator immediately sees their mirrored Instagram grid
-    await syncInstagramProfile(statePayload.profileId, {
-      db,
-      fetcher: options.fetcher,
-      storage: options.storage,
-    }).catch(() => undefined);
+    // In production HTTP callbacks, offload media mirroring to BullMQ so callback never times out;
+    // when test overrides (fetcher/storage) are injected, run inline for deterministic assertions.
+    if (options.fetcher || options.storage !== undefined) {
+      await syncInstagramProfile(statePayload.profileId, {
+        db,
+        fetcher: options.fetcher,
+        storage: options.storage,
+      }).catch(() => undefined);
+    } else {
+      await getInstagramSyncQueue()
+        .add(
+          "sync-instagram-profile",
+          { trigger: "manual", profileId: statePayload.profileId },
+          { jobId: `ig-sync-${statePayload.profileId}-${Date.now()}` }
+        )
+        .catch(() => undefined);
+    }
 
-    return redirectToDashboard("ig", "connected");
+    return redirectToDashboard("ig", "connected", statePayload.profileId);
   } catch {
-    return redirectToDashboard("ig_error", "exchange_failed");
+    return redirectToDashboard("ig_error", "exchange_failed", statePayload.profileId);
   }
 }
 

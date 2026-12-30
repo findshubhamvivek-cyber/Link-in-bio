@@ -1,4 +1,4 @@
-import { DESIGN_TOKENS } from "@/config/design-tokens";
+import { DESIGN_TOKENS, THEME_DEFAULTS } from "@/config/design-tokens";
 import { getEmbedProviderSpec, resolveEmbedRenderSrc } from "@/lib/renderer/embeds";
 import {
   getTrackingPixelProviders,
@@ -105,8 +105,11 @@ export function buildThemeCssVarsMap(
   } else if (theme.backgroundMode === "gradient") {
     bgImage = theme.backgroundValue;
   } else if (theme.backgroundMode === "image") {
-    const scrimPct = Math.round((theme.imageScrimOpacity ?? 0.35) * 100);
-    const scrimBottomPct = Math.min(92, scrimPct + 12);
+    const scrimPct = Math.round((theme.imageScrimOpacity ?? THEME_DEFAULTS.imageScrimOpacity) * 100);
+    const scrimBottomPct = Math.min(
+      THEME_DEFAULTS.imageScrimMaxPct,
+      scrimPct + THEME_DEFAULTS.imageScrimBottomDeltaPct
+    );
     bgImage = `linear-gradient(color-mix(in srgb, ${theme.surfaceColor} ${scrimPct}%, transparent), color-mix(in srgb, ${theme.surfaceColor} ${scrimBottomPct}%, transparent)), url("${theme.backgroundValue}")`;
   } else if (theme.backgroundMode === "split") {
     const topColor = /^#[0-9a-fA-F]{6}$/.test(theme.backgroundValue)
@@ -114,7 +117,8 @@ export function buildThemeCssVarsMap(
       : theme.surfaceColor;
     const bottomColor = theme.splitSecondaryColor ?? theme.surfaceColor;
     bgColor = bottomColor;
-    bgImage = `linear-gradient(180deg, ${topColor} 0%, ${topColor} 38%, ${bottomColor} 38%, ${bottomColor} 100%)`;
+    const horizon = THEME_DEFAULTS.splitHorizonPct;
+    bgImage = `linear-gradient(180deg, ${topColor} 0%, ${topColor} ${horizon}%, ${bottomColor} ${horizon}%, ${bottomColor} 100%)`;
   } else if (theme.backgroundMode === "animated") {
     const preset = getShaderPresetById(theme.animatedPreset ?? theme.backgroundValue);
     if (preset) {
@@ -133,7 +137,7 @@ export function buildThemeCssVarsMap(
     "--ll-bg-image": bgImage,
     "--ll-bg-desktop": theme.desktopBackgroundColor ?? bgColor,
     "--ll-banner-bg": bannerBg,
-    "--ll-scrim-opacity": String(theme.imageScrimOpacity ?? 0.35),
+    "--ll-scrim-opacity": String(theme.imageScrimOpacity ?? THEME_DEFAULTS.imageScrimOpacity),
     "--ll-surface": theme.surfaceColor,
     "--ll-surface-subtle": `color-mix(in srgb, ${theme.surfaceColor} 92%, ${theme.textColor} 8%)`,
     "--ll-ink": theme.textColor,
@@ -265,7 +269,7 @@ const CSS_CHUNKS = {
   announce:
     ".ll-announce-banner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-radius:14px;background:var(--ll-accent);color:var(--ll-badge-ink);font-size:13px;font-weight:600}.ll-announce-banner a{color:var(--ll-badge-ink);text-decoration:underline}.ll-popup-card{position:fixed;right:16px;bottom:16px;z-index:45;max-width:340px;background:var(--ll-surface);border:1px solid var(--ll-border-strong);border-radius:18px;padding:16px 18px;box-shadow:0 16px 36px rgba(0,0,0,0.16)}.ll-popup-card[hidden]{display:none}.ll-link-callout{border-left:4px solid var(--ll-accent)!important}",
   countdown:
-    ".ll-countdown-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}.ll-countdown-cell{padding:10px 6px;border-radius:12px;background:var(--ll-surface-subtle);border:1px solid var(--ll-border);text-align:center}.ll-countdown-num{display:block;font-size:20px;font-weight:700;letter-spacing:-0.02em}.ll-countdown-lbl{font-size:11px;color:var(--ll-ink-muted);text-transform:uppercase}",
+    ".ll-countdown-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}.ll-countdown-cell{padding:10px 6px;border-radius:12px;background:var(--ll-surface-subtle);border:1px solid var(--ll-border);text-align:center}.ll-countdown-num{display:block;font-size:20px;font-weight:700;letter-spacing:-0.02em}.ll-countdown-lbl{font-size:11px;color:var(--ll-ink-muted);text-transform:uppercase}@media (max-width:360px){.ll-countdown-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}",
   form:
     ".ll-form{display:flex;flex-direction:column;gap:10px;margin-top:12px}.ll-form-field{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:500}.ll-form-input{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--ll-border-strong);background:var(--ll-surface);color:var(--ll-ink);font:inherit;font-size:14px}.ll-form-hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}.ll-form-btn{appearance:none;border:0;border-radius:999px;padding:11px 18px;background:var(--ll-accent);color:var(--ll-badge-ink);font:inherit;font-size:14px;font-weight:600;cursor:pointer}.ll-form-status{margin:4px 0 0;font-size:13px;color:var(--ll-accent);font-weight:600}",
   faq:
@@ -282,6 +286,10 @@ const CSS_CHUNKS = {
     ".ll-consent-bar{position:fixed;left:16px;right:16px;bottom:16px;z-index:40;max-width:520px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-radius:16px;background:var(--ll-surface);border:1px solid var(--ll-border-strong);box-shadow:0 12px 32px rgba(0,0,0,0.14);font-size:13px;color:var(--ll-ink)}.ll-consent-bar[hidden]{display:none}.ll-consent-actions{display:flex;gap:8px;flex-shrink:0}.ll-consent-btn{appearance:none;border-radius:999px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer;border:1px solid var(--ll-border-strong);background:var(--ll-surface);color:var(--ll-ink)}.ll-consent-btn-accept{background:var(--ll-accent);border-color:var(--ll-accent);color:var(--ll-badge-ink)}.ll-has-consent{padding-bottom:124px}",
   gates:
     ".ll-gate-trigger{width:100%;font:inherit;text-align:left;cursor:pointer;appearance:none}.ll-gate-pill{display:inline-flex;align-items:center;gap:4px;margin-top:4px;width:fit-content;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--ll-accent) 12%,transparent);color:var(--ll-accent);font-size:11px;font-weight:700}.ll-gate-dialog{width:min(420px,calc(100vw - 32px));padding:0;border:1px solid var(--ll-border-strong);border-radius:20px;background:var(--ll-surface);color:var(--ll-ink);box-shadow:0 20px 50px rgba(0,0,0,0.22);font-family:var(--ll-font)}.ll-gate-dialog::backdrop{background:rgba(0,0,0,0.48);backdrop-filter:blur(4px)}.ll-gate-sheet{padding:22px 22px 20px;display:flex;flex-direction:column;gap:12px}.ll-gate-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.ll-gate-close{appearance:none;border:1px solid var(--ll-border);background:var(--ll-surface);color:var(--ll-ink);border-radius:999px;width:30px;height:30px;cursor:pointer;font-size:16px;line-height:1;flex-shrink:0}.ll-gate-check{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:1.45;cursor:pointer}.ll-gate-err{margin:0;font-size:13px;font-weight:600;color:var(--ll-accent)}",
+  wordmark:
+    ".ll-wordmark{display:flex;justify-content:center;max-width:260px;width:100%;margin:2px auto 0}.ll-header-business .ll-wordmark{justify-content:flex-start;margin:0}.ll-wordmark svg{width:100%;height:auto;max-height:56px;display:block}.ll-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}",
+  aiChat:
+    ".ll-chat-fab{position:fixed;right:18px;bottom:18px;z-index:42;display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border:0;border-radius:999px;background:var(--ll-accent);color:var(--ll-badge-ink);font:inherit;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 10px 28px rgba(0,0,0,0.2)}.ll-chat-dialog{width:min(440px,calc(100vw - 24px));max-height:min(620px,calc(100vh - 32px));padding:0;border:1px solid var(--ll-border-strong);border-radius:20px;background:var(--ll-surface);color:var(--ll-ink);box-shadow:0 24px 56px rgba(0,0,0,0.24);font-family:var(--ll-font)}.ll-chat-dialog::backdrop{background:rgba(0,0,0,0.45);backdrop-filter:blur(4px)}.ll-chat-sheet{display:flex;flex-direction:column;max-height:min(616px,calc(100vh - 36px));padding:18px;gap:12px}.ll-chat-log{flex:1;min-height:160px;max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:4px 2px}.ll-chat-msg{max-width:88%;padding:10px 13px;border-radius:14px;font-size:13px;line-height:1.5;white-space:pre-wrap;word-break:break-word}.ll-chat-msg-bot{align-self:flex-start;background:var(--ll-surface-subtle);color:var(--ll-ink);border:1px solid var(--ll-border)}.ll-chat-msg-usr{align-self:flex-end;background:var(--ll-accent);color:var(--ll-badge-ink)}.ll-chat-prompts{display:flex;flex-wrap:wrap;gap:6px}.ll-chat-chip{appearance:none;border:1px solid var(--ll-border);background:var(--ll-surface);color:var(--ll-ink);border-radius:999px;padding:5px 11px;font:inherit;font-size:12px;cursor:pointer}.ll-chat-row{display:flex;gap:8px;align-items:center}.ll-chat-row .ll-form-input{flex:1}",
 };
 
 function buildPublicBioCss(options: {
@@ -307,6 +315,7 @@ function buildPublicBioCss(options: {
     if (fxCss) parts.push(fxCss);
 
     if (vm.hasTabs) parts.push(CSS_CHUNKS.tabs);
+    if (vm.activeWordmarkSvg) parts.push(CSS_CHUNKS.wordmark);
 
     const types = new Set(vm.visibleBlocks.map((b) => b.type));
     const hasLinkVariants = vm.visibleBlocks.some(
@@ -326,8 +335,9 @@ function buildPublicBioCss(options: {
     if (types.has("FOLDER")) parts.push(CSS_CHUNKS.folder);
     if (types.has("ANNOUNCE") || vm.hasPopup) parts.push(CSS_CHUNKS.announce);
     if (vm.hasCountdown) parts.push(CSS_CHUNKS.countdown);
-    if (vm.hasForm || vm.hasGates) parts.push(CSS_CHUNKS.form);
-    if (vm.hasGates) parts.push(CSS_CHUNKS.gates);
+    if (vm.hasForm || vm.hasGates || vm.hasAiChat) parts.push(CSS_CHUNKS.form);
+    if (vm.hasGates || vm.hasAiChat) parts.push(CSS_CHUNKS.gates);
+    if (vm.hasAiChat) parts.push(CSS_CHUNKS.aiChat);
     if (types.has("FAQ")) parts.push(CSS_CHUNKS.faq);
     if (types.has("QUOTE")) parts.push(CSS_CHUNKS.quote);
     if (types.has("TIMELINE") || types.has("CALENDAR")) parts.push(CSS_CHUNKS.timeline);
@@ -341,9 +351,9 @@ function buildPublicBioCss(options: {
   return parts.join("");
 }
 
-// Base vanilla JS (~1.8 KB): share button, /_e beacon, and consent-gated pixels
+// Base vanilla JS (~1.9 KB): share button, /_e beacon (skipping locked gate triggers), and consent-gated pixels
 export const PUBLIC_BIO_INLINE_SCRIPT = `
-(function(){var s=document.querySelector('[data-ll-pid]');var pid=s&&s.getAttribute('data-ll-pid');var mode=(s&&s.getAttribute('data-ll-mode'))||'F';function beat(t,b){if(!pid)return;var p=JSON.stringify({p:pid,t:t,b:b||null,m:mode,r:document.referrer||''});if(navigator.sendBeacon){navigator.sendBeacon('/_e',new Blob([p],{type:'application/json'}));}else{fetch('/_e',{method:'POST',body:p,keepalive:true,credentials:'omit'}).catch(function(){});}}if(pid&&!s.hasAttribute('data-ll-no-beacon')){beat('v');}document.addEventListener('pointerdown',function(e){var a=e.target&&e.target.closest&&e.target.closest('[data-ll-block-id]');if(a&&pid&&!s.hasAttribute('data-ll-no-beacon')){beat('c',a.getAttribute('data-ll-block-id'));}});document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('[data-ll-share]');if(!b)return;var u=window.location.href;if(navigator.share){navigator.share({url:u,title:document.title}).catch(function(){});return;}if(navigator.clipboard){navigator.clipboard.writeText(u).then(function(){var t=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=t;},1600);}).catch(function(){});}});var bar=document.querySelector('[data-ll-consent-bar]');if(bar){var loaded=false;function loadPx(){if(loaded)return;loaded=true;var ms=bar.getAttribute('data-ll-meta-src');var mi=bar.getAttribute('data-ll-meta-id');if(ms&&mi){var f=window.fbq=window.fbq||function(){f.callMethod?f.callMethod.apply(f,arguments):f.queue.push(arguments);};f.queue=f.queue||[];f.loaded=true;f.version='2.0';var sc=document.createElement('script');sc.async=true;sc.src=ms;document.head.appendChild(sc);f('init',mi);f('track','PageView');}var gs=bar.getAttribute('data-ll-ga-src');var gi=bar.getAttribute('data-ll-ga-id');if(gs&&gi){window.dataLayer=window.dataLayer||[];function gt(){window.dataLayer.push(arguments);}window.gtag=gt;var gsc=document.createElement('script');gsc.async=true;gsc.src=gs;document.head.appendChild(gsc);gt('js',new Date());gt('config',gi);}}var saved=null;try{saved=localStorage.getItem('ll_px_consent');}catch(_){}if(saved==='granted'){loadPx();}else if(saved!=='denied'){bar.removeAttribute('hidden');}bar.addEventListener('click',function(e){var act=e.target&&e.target.getAttribute&&e.target.getAttribute('data-ll-consent');if(!act)return;try{localStorage.setItem('ll_px_consent',act==='accept'?'granted':'denied');}catch(_){}bar.setAttribute('hidden','');if(act==='accept'){loadPx();}});}})();
+(function(){var s=document.querySelector('[data-ll-pid]');var pid=s&&s.getAttribute('data-ll-pid');var mode=(s&&s.getAttribute('data-ll-mode'))||'F';function beat(t,b){if(!pid||!s||s.hasAttribute('data-ll-no-beacon'))return;var p=JSON.stringify({p:pid,t:t,b:b||null,m:mode,r:document.referrer||''});if(navigator.sendBeacon){navigator.sendBeacon('/_e',new Blob([p],{type:'application/json'}));}else{fetch('/_e',{method:'POST',body:p,keepalive:true,credentials:'omit'}).catch(function(){});}}window.__llBeat=beat;if(pid&&s&&!s.hasAttribute('data-ll-no-beacon')){beat('v');}document.addEventListener('pointerdown',function(e){var a=e.target&&e.target.closest&&e.target.closest('[data-ll-block-id]');if(a&&!a.hasAttribute('data-ll-gate-block')){beat('c',a.getAttribute('data-ll-block-id'));}});document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('[data-ll-share]');if(!b)return;var u=window.location.href;if(navigator.share){navigator.share({url:u,title:document.title}).catch(function(){});return;}if(navigator.clipboard){navigator.clipboard.writeText(u).then(function(){var t=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=t;},1600);}).catch(function(){});}});var bar=document.querySelector('[data-ll-consent-bar]');if(bar){var loaded=false;function loadPx(){if(loaded)return;loaded=true;var ms=bar.getAttribute('data-ll-meta-src');var mi=bar.getAttribute('data-ll-meta-id');if(ms&&mi){var f=window.fbq=window.fbq||function(){f.callMethod?f.callMethod.apply(f,arguments):f.queue.push(arguments);};f.queue=f.queue||[];f.loaded=true;f.version='2.0';var sc=document.createElement('script');sc.async=true;sc.src=ms;document.head.appendChild(sc);f('init',mi);f('track','PageView');}var gs=bar.getAttribute('data-ll-ga-src');var gi=bar.getAttribute('data-ll-ga-id');if(gs&&gi){window.dataLayer=window.dataLayer||[];function gt(){window.dataLayer.push(arguments);}window.gtag=gt;var gsc=document.createElement('script');gsc.async=true;gsc.src=gs;document.head.appendChild(gsc);gt('js',new Date());gt('config',gi);}}var saved=null;try{saved=localStorage.getItem('ll_px_consent');}catch(_){}if(saved==='granted'){loadPx();}else if(saved!=='denied'){bar.removeAttribute('hidden');}bar.addEventListener('click',function(e){var act=e.target&&e.target.getAttribute&&e.target.getAttribute('data-ll-consent');if(!act)return;try{localStorage.setItem('ll_px_consent',act==='accept'?'granted':'denied');}catch(_){}bar.setAttribute('hidden','');if(act==='accept'){loadPx();}});}})();
 `.trim();
 
 const COUNTDOWN_MICRO_SCRIPT = `
@@ -355,11 +365,15 @@ const TABS_POPUP_MICRO_SCRIPT = `
 `.trim();
 
 const FORM_MICRO_SCRIPT = `
-(function(){document.addEventListener('submit',function(e){var f=e.target&&e.target.closest&&e.target.closest('[data-ll-form]');if(!f)return;e.preventDefault();var bid=f.getAttribute('data-ll-form');var st=f.querySelector('[data-ll-form-status]');var btn=f.querySelector('button[type="submit"]');var fd=new FormData(f);var ans={};var hp='';fd.forEach(function(v,k){if(k==='_hp'){hp=String(v);}else{ans[k]=String(v);}});if(btn)btn.disabled=true;fetch('/api/public/forms/'+encodeURIComponent(bid)+'/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({answers:ans,_hp:hp})}).then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j};});}).then(function(res){if(st)st.textContent=res.ok?(res.j.message||'Submitted.'):(res.j.error||'Could not submit.');if(res.ok)f.reset();}).catch(function(){if(st)st.textContent='Network error. Please retry.';}).finally(function(){if(btn)btn.disabled=false;});});})();
+(function(){var tsLoaded=false;function ensureTs(f){if(tsLoaded)return;var src=f.getAttribute('data-ll-ts-src');if(!src)return;tsLoaded=true;var sc=document.createElement('script');sc.src=src;sc.async=true;sc.defer=true;document.head.appendChild(sc);}document.addEventListener('focusin',function(e){var f=e.target&&e.target.closest&&e.target.closest('[data-ll-form]');if(f)ensureTs(f);});document.addEventListener('submit',function(e){var f=e.target&&e.target.closest&&e.target.closest('[data-ll-form]');if(!f)return;e.preventDefault();ensureTs(f);var bid=f.getAttribute('data-ll-form');var st=f.querySelector('[data-ll-form-status]');var btn=f.querySelector('button[type="submit"]');var fd=new FormData(f);var ans={};var hp='';var ts='';fd.forEach(function(v,k){if(k==='_hp'){hp=String(v);}else if(k==='cf-turnstile-response'){ts=String(v);}else{ans[k]=String(v);}});if(btn)btn.disabled=true;fetch('/api/public/forms/'+encodeURIComponent(bid)+'/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({answers:ans,_hp:hp,turnstileToken:ts||undefined})}).then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j};});}).then(function(res){if(st)st.textContent=res.ok?(res.j.message||'Submitted.'):(res.j.error||'Could not submit.');if(res.ok)f.reset();}).catch(function(){if(st)st.textContent='Network error. Please retry.';}).finally(function(){if(btn)btn.disabled=false;});});})();
 `.trim();
 
 const GATE_MICRO_SCRIPT = `
-(function(){var dlg=document.querySelector('[data-ll-gate-dialog]');if(!dlg)return;var hd=dlg.querySelector('[data-ll-gate-heading]');var sub=dlg.querySelector('[data-ll-gate-sub]');var flds=dlg.querySelector('[data-ll-gate-fields]');var err=dlg.querySelector('[data-ll-gate-err]');var form=dlg.querySelector('[data-ll-gate-form]');var btn=dlg.querySelector('[data-ll-gate-submit]');var cur=null;function mk(t,c,tx){var e=document.createElement(t);if(c)e.className=c;if(tx)e.textContent=tx;return e;}function cls(){if(dlg.close){try{dlg.close();}catch(_){dlg.removeAttribute('open');}}else{dlg.removeAttribute('open');}}function openGate(el){cur={id:el.getAttribute('data-ll-gate-block'),type:el.getAttribute('data-ll-gate-type')};if(hd)hd.textContent=el.getAttribute('data-ll-gate-title')||'Protected content';if(err)err.textContent='';if(btn){btn.disabled=false;btn.hidden=false;btn.textContent='Unlock';}if(flds)flds.textContent='';var st='';if(cur.type==='password'){st=el.getAttribute('data-ll-gate-hint')||'Enter the password to unlock.';var l=mk('label','ll-form-field');l.appendChild(mk('span','','Password'));var i=mk('input','ll-form-input');i.type='password';i.name='password';i.required=true;i.autocomplete='off';i.placeholder='Enter password';l.appendChild(i);flds.appendChild(l);}else if(cur.type==='age'){var ma=el.getAttribute('data-ll-gate-min-age')||'18';st='You must be at least '+ma+' years old to continue.';var l2=mk('label','ll-form-field');l2.appendChild(mk('span','','Date of birth'));var i2=mk('input','ll-form-input');i2.type='date';i2.name='dob';i2.required=true;l2.appendChild(i2);flds.appendChild(l2);}else if(cur.type==='confirmation'){st='Confirm below to continue.';var l3=mk('label','ll-gate-check');var cb=document.createElement('input');cb.type='checkbox';cb.name='confirmed';cb.value='1';cb.required=true;l3.appendChild(cb);l3.appendChild(mk('span','',el.getAttribute('data-ll-gate-confirm')||'I confirm I want to view this content'));flds.appendChild(l3);}else if(cur.type==='lead'){st=el.getAttribute('data-ll-gate-prompt')||'Enter your email to unlock.';if(el.getAttribute('data-ll-gate-req-name')==='1'){var ln=mk('label','ll-form-field');ln.appendChild(mk('span','','Name'));var ipn=mk('input','ll-form-input');ipn.type='text';ipn.name='name';ipn.required=true;ipn.placeholder='Your name';ln.appendChild(ipn);flds.appendChild(ln);}var le=mk('label','ll-form-field');le.appendChild(mk('span','','Email'));var ipe=mk('input','ll-form-input');ipe.type='email';ipe.name='email';ipe.required=true;ipe.placeholder='Email address';le.appendChild(ipe);flds.appendChild(le);}if(sub)sub.textContent=st;if(dlg.showModal){try{dlg.showModal();}catch(_){dlg.setAttribute('open','');}}else{dlg.setAttribute('open','');}var f1=flds&&flds.querySelector('input');if(f1)f1.focus();}document.addEventListener('click',function(e){var tg=e.target&&e.target.closest&&e.target.closest('[data-ll-gate-block]');if(tg){e.preventDefault();openGate(tg);return;}if(e.target&&e.target.closest&&e.target.closest('[data-ll-gate-close]')){cls();return;}if(e.target===dlg){cls();}});if(form){form.addEventListener('submit',function(e){e.preventDefault();if(!cur)return;if(err)err.textContent='';if(btn)btn.disabled=true;var pl={blockId:cur.id};var fd=new FormData(form);if(cur.type==='password')pl.password=String(fd.get('password')||'');if(cur.type==='age')pl.dob=String(fd.get('dob')||'');if(cur.type==='confirmation')pl.confirmed=fd.get('confirmed')==='1';if(cur.type==='lead'){pl.email=String(fd.get('email')||'');if(fd.has('name'))pl.name=String(fd.get('name')||'');}fetch('/api/public/unlock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pl)}).then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j};});}).then(function(res){if(!res.ok||!res.j.unlocked||!res.j.destinationUrl){if(err)err.textContent=(res.j&&res.j.error)||'Could not unlock.';if(btn)btn.disabled=false;return;}if(flds){flds.textContent='';var lk=mk('a','ll-form-btn',res.j.isDownload?'Download file':'Continue to destination');lk.href=res.j.destinationUrl;lk.setAttribute('data-ll-gate-unlocked-link','true');if(!res.j.isDownload){lk.target='_blank';lk.rel='noopener noreferrer';}lk.style.textAlign='center';lk.style.textDecoration='none';flds.appendChild(lk);}if(sub)sub.textContent='Unlocked! Open your destination below.';if(btn)btn.hidden=true;if(res.j.isDownload){window.location.assign(res.j.destinationUrl);}}).catch(function(){if(err)err.textContent='Network error. Please retry.';if(btn)btn.disabled=false;});});}})();
+(function(){var d=document,dlg=d.querySelector('[data-ll-gate-dialog]');if(!dlg)return;function q(s){return dlg.querySelector('[data-ll-gate-'+s+']');}var hd=q('heading'),sub=q('sub'),flds=q('fields'),err=q('err'),form=q('form'),btn=q('submit'),cur=null;function mk(t,c,tx){var e=d.createElement(t);if(c)e.className=c;if(tx)e.textContent=tx;return e;}function addF(lb,ty,nm,ph){var l=mk('label','ll-form-field');l.appendChild(mk('span','',lb));var i=mk('input','ll-form-input');i.type=ty;i.name=nm;i.required=true;if(ph)i.placeholder=ph;l.appendChild(i);flds.appendChild(l);return i;}function cls(){if(dlg.close){try{dlg.close();}catch(_){dlg.removeAttribute('open');}}else{dlg.removeAttribute('open');}}function openGate(el){function g(k){return el.getAttribute('data-ll-gate-'+k);}cur={id:g('block'),type:g('type')};if(hd)hd.textContent=g('title')||'Protected content';if(err)err.textContent='';if(btn){btn.disabled=false;btn.hidden=false;btn.textContent='Unlock';}if(flds)flds.textContent='';var st='';if(cur.type==='password'){st=g('hint')||'Enter the password to unlock.';addF('Password','password','password','Enter password').autocomplete='off';}else if(cur.type==='age'){st='You must be at least '+(g('min-age')||'18')+' years old to continue.';addF('Date of birth','date','dob');}else if(cur.type==='confirmation'){st='Confirm below to continue.';var l3=mk('label','ll-gate-check'),cb=mk('input');cb.type='checkbox';cb.name='confirmed';cb.value='1';cb.required=true;l3.appendChild(cb);l3.appendChild(mk('span','',g('confirm')||'I confirm I want to view this content'));flds.appendChild(l3);}else if(cur.type==='lead'){st=g('prompt')||'Enter your email to unlock.';if(g('req-name')==='1')addF('Name','text','name','Your name');addF('Email','email','email','Email address');}if(sub)sub.textContent=st;if(dlg.showModal){try{dlg.showModal();}catch(_){dlg.setAttribute('open','');}}else{dlg.setAttribute('open','');}var f1=flds&&flds.querySelector('input');if(f1)f1.focus();}d.addEventListener('click',function(e){var tg=e.target&&e.target.closest&&e.target.closest('[data-ll-gate-block]');if(tg){e.preventDefault();openGate(tg);return;}if(e.target&&e.target.closest&&e.target.closest('[data-ll-gate-close]')){cls();return;}if(e.target===dlg)cls();});if(form){form.addEventListener('submit',function(e){e.preventDefault();if(!cur)return;if(err)err.textContent='';if(btn)btn.disabled=true;var pl={blockId:cur.id},fd=new FormData(form);if(cur.type==='password')pl.password=String(fd.get('password')||'');if(cur.type==='age')pl.dob=String(fd.get('dob')||'');if(cur.type==='confirmation')pl.confirmed=fd.get('confirmed')==='1';if(cur.type==='lead'){pl.email=String(fd.get('email')||'');if(fd.has('name'))pl.name=String(fd.get('name')||'');}fetch('/api/public/unlock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pl)}).then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j};});}).then(function(res){if(!res.ok||!res.j.unlocked||!res.j.destinationUrl){if(err)err.textContent=(res.j&&res.j.error)||'Could not unlock.';if(btn)btn.disabled=false;return;}if(window.__llBeat)window.__llBeat('c',cur.id);if(flds){flds.textContent='';var lk=mk('a','ll-form-btn',res.j.isDownload?'Download file':'Continue to destination');lk.href=res.j.destinationUrl;lk.setAttribute('data-ll-gate-unlocked-link','true');if(!res.j.isDownload){lk.target='_blank';lk.rel='noopener noreferrer';}lk.style.textAlign='center';lk.style.textDecoration='none';flds.appendChild(lk);}if(sub)sub.textContent='Unlocked! Open your destination below.';if(btn)btn.hidden=true;if(res.j.isDownload)window.location.assign(res.j.destinationUrl);}).catch(function(){if(err)err.textContent='Network error. Please retry.';if(btn)btn.disabled=false;});});}})();
+`.trim();
+
+const CHAT_MICRO_SCRIPT = `
+(function(){var f=document.querySelector('[data-ll-chat-open]'),l=false;if(!f)return;f.addEventListener('click',function(){if(l)return;l=true;var s=document.createElement('script');s.src='/ll-chat.js';s.defer=true;document.head.appendChild(s);});})();
 `.trim();
 
 export function buildPublicBioInlineScript(features: {
@@ -368,12 +382,14 @@ export function buildPublicBioInlineScript(features: {
   hasPopup: boolean;
   hasForm: boolean;
   hasGates?: boolean;
+  hasAiChat?: boolean;
 }): string {
   const parts = [PUBLIC_BIO_INLINE_SCRIPT];
   if (features.hasCountdown) parts.push(COUNTDOWN_MICRO_SCRIPT);
   if (features.hasTabs || features.hasPopup) parts.push(TABS_POPUP_MICRO_SCRIPT);
   if (features.hasForm) parts.push(FORM_MICRO_SCRIPT);
   if (features.hasGates) parts.push(GATE_MICRO_SCRIPT);
+  if (features.hasAiChat) parts.push(CHAT_MICRO_SCRIPT);
   return parts.join("\n");
 }
 
@@ -513,13 +529,14 @@ function renderLinkCardHtml(
 function renderSocialsHtml(block: RenderableBlock): string {
   const data = block.data as SocialsBlockData;
   if (!data.items || data.items.length === 0) return "";
+  const blockAttr = ` data-ll-block-id="${escapeHtml(block.id)}"`;
   const pills = data.items
     .map((item) => {
       const externalAttrs = item.url.startsWith("mailto:")
         ? ""
         : ' target="_blank" rel="noopener noreferrer nofollow"';
       const label = item.label || SOCIAL_LABELS[item.platform] || item.platform;
-      return `<a href="${escapeHtml(item.url)}"${externalAttrs} class="ll-social-pill">${escapeHtml(label)}</a>`;
+      return `<a href="${escapeHtml(item.url)}"${externalAttrs}${blockAttr} class="ll-social-pill">${escapeHtml(label)}</a>`;
     })
     .join("");
   return `<nav class="ll-socials-row" aria-label="Social links">${pills}</nav>`;
@@ -530,7 +547,11 @@ function renderNodeHtml(
   buttonVariantClass: string,
   defaultRadiusClass: string,
   isLite: boolean,
-  publicBaseUrl: string
+  publicBaseUrl: string,
+  formSecurity?: {
+    turnstileSiteKey?: string;
+    turnstileScriptUrl?: string;
+  }
 ): string {
   if (node.kind === "grid") {
     const cards = node.items
@@ -558,7 +579,14 @@ function renderNodeHtml(
       : "";
     const inner = node.children
       .map((child) =>
-        renderNodeHtml(child, buttonVariantClass, defaultRadiusClass, isLite, publicBaseUrl)
+        renderNodeHtml(
+          child,
+          buttonVariantClass,
+          defaultRadiusClass,
+          isLite,
+          publicBaseUrl,
+          formSecurity
+        )
       )
       .join("");
     return `<details class="ll-folder"${openAttr}><summary class="ll-folder-summary"><span>${escapeHtml(node.block.title || "Collection")}${descHtml}</span><span class="ll-folder-chevron" aria-hidden="true">&#9662;</span></summary><div class="ll-folder-body">${inner || `<p class="ll-bio-empty">Empty folder</p>`}</div></details>`;
@@ -633,7 +661,14 @@ function renderNodeHtml(
     const consentHtml = data.consentText
       ? `<p class="ll-link-subtitle" style="margin:0">${escapeHtml(data.consentText)}</p>`
       : "";
-    return `<section class="ll-card-block"${styleAttr}>${block.title ? `<h2 class="ll-text-heading">${escapeHtml(block.title)}</h2>` : ""}${data.description ? `<p class="ll-text-body">${escapeHtml(data.description)}</p>` : ""}<form class="ll-form" data-ll-form="${escapeHtml(block.id)}" method="post" action="/api/public/forms/${escapeHtml(block.id)}/submit"><input type="text" name="_hp" tabindex="-1" autocomplete="off" class="ll-form-hp" aria-hidden="true" />${fieldsHtml}${consentHtml}<button type="submit" class="ll-form-btn">${escapeHtml(data.submitLabel)}</button><p class="ll-form-status" data-ll-form-status="true" aria-live="polite"></p></form></section>`;
+    const tsSiteKey = formSecurity?.turnstileSiteKey?.trim() || "";
+    const tsScriptUrl = formSecurity?.turnstileScriptUrl?.trim() || "";
+    const tsFormAttr =
+      tsSiteKey && tsScriptUrl ? ` data-ll-ts-src="${escapeHtml(tsScriptUrl)}"` : "";
+    const turnstileWidgetHtml = tsSiteKey
+      ? `<div class="cf-turnstile" data-sitekey="${escapeHtml(tsSiteKey)}"></div>`
+      : "";
+    return `<section class="ll-card-block"${styleAttr}>${block.title ? `<h2 class="ll-text-heading">${escapeHtml(block.title)}</h2>` : ""}${data.description ? `<p class="ll-text-body">${escapeHtml(data.description)}</p>` : ""}<form class="ll-form" data-ll-form="${escapeHtml(block.id)}"${tsFormAttr} method="post" action="/api/public/forms/${escapeHtml(block.id)}/submit"><input type="text" name="_hp" tabindex="-1" autocomplete="off" class="ll-form-hp" aria-hidden="true" />${fieldsHtml}${consentHtml}${turnstileWidgetHtml}<button type="submit" class="ll-form-btn">${escapeHtml(data.submitLabel)}</button><p class="ll-form-status" data-ll-form-status="true" aria-live="polite"></p></form></section>`;
   }
 
   if (block.type === "COUNTDOWN") {
@@ -647,14 +682,14 @@ function renderNodeHtml(
 
   if (block.type === "FILE_DOWNLOAD") {
     const data = block.data as FileDownloadBlockData;
-    const fileName = block.fileMeta?.filename || data.fileName || "Downloadable file";
-    const sizeText = formatFileSize(block.fileMeta?.size ?? data.fileSizeBytes);
-    const metaLine = [fileName, sizeText].filter(Boolean).join(" · ");
     const radiusClass = resolveBlockRadiusClass(block, defaultRadiusClass, isLite);
     const gate = !isLite ? (block.gate ?? null) : null;
     if (gate) {
-      return `<button ${buildGateTriggerAttrs(block, gate)} class="ll-link-card ll-gate-trigger ${buttonVariantClass} ${radiusClass}"${styleAttr}><span class="ll-link-text"><span class="ll-link-title">${escapeHtml(block.title || data.buttonLabel)}</span>${data.description ? `<span class="ll-link-subtitle">${escapeHtml(data.description)}</span>` : ""}<span class="ll-link-badge">${escapeHtml(metaLine)}</span><span class="ll-gate-pill">${escapeHtml(formatGatePillText(gate))}</span></span><span class="ll-link-arrow" aria-hidden="true">${LOCK_ICON_SVG}</span></button>`;
+      return `<button ${buildGateTriggerAttrs(block, gate)} class="ll-link-card ll-gate-trigger ${buttonVariantClass} ${radiusClass}"${styleAttr}><span class="ll-link-text"><span class="ll-link-title">${escapeHtml(block.title || data.buttonLabel)}</span>${data.description ? `<span class="ll-link-subtitle">${escapeHtml(data.description)}</span>` : ""}<span class="ll-link-badge">Protected file</span><span class="ll-gate-pill">${escapeHtml(formatGatePillText(gate))}</span></span><span class="ll-link-arrow" aria-hidden="true">${LOCK_ICON_SVG}</span></button>`;
     }
+    const fileName = block.fileMeta?.filename || data.fileName || "Downloadable file";
+    const sizeText = formatFileSize(block.fileMeta?.size ?? data.fileSizeBytes);
+    const metaLine = [fileName, sizeText].filter(Boolean).join(" · ");
     const href = `/api/public/files/${encodeURIComponent(block.id)}`;
     return `<a href="${escapeHtml(href)}" data-ll-block-id="${escapeHtml(block.id)}" class="ll-link-card ${buttonVariantClass} ${radiusClass}"${styleAttr}><span class="ll-link-text"><span class="ll-link-title">${escapeHtml(block.title || data.buttonLabel)}</span>${data.description ? `<span class="ll-link-subtitle">${escapeHtml(data.description)}</span>` : ""}<span class="ll-link-badge">${escapeHtml(metaLine)}</span></span><span class="ll-link-arrow" aria-hidden="true">&darr;</span></a>`;
   }
@@ -766,9 +801,14 @@ export function renderPublicBioHtml(
   props: ProfileRenderModelInput & {
     seoTitle?: string;
     seoDescription?: string;
+    seoOgImageUrl?: string;
     isNoindex: boolean;
     trackingPixels?: TrackingPixelsConfig;
     disableBeacon?: boolean;
+    turnstileSiteKey?: string;
+    turnstileScriptUrl?: string;
+    aiChatMaxPromptChars?: number;
+    aiChatMaxHistoryTurns?: number;
   }
 ): string {
   const { profile, appName, mode, publicBaseUrl } = props;
@@ -776,6 +816,28 @@ export function renderPublicBioHtml(
   const title = props.seoTitle?.trim() || `${profile.displayName} | ${appName}`;
   const description =
     props.seoDescription?.trim() || profile.bio || `${profile.displayName} on ${appName}`;
+  const publicScheme = publicBaseUrl.startsWith("http://") ? "http://" : "https://";
+  const customBaseUrl =
+    props.isCustomDomain && props.servingHost
+      ? `${publicScheme}${props.servingHost.replace(/\/$/, "")}`
+      : null;
+  const activeTabSection = vm.hasTabs ? vm.tabSections.find((s) => s.isActive) : undefined;
+  const canonicalUrl = customBaseUrl
+    ? activeTabSection && !activeTabSection.tab.isDefault
+      ? `${customBaseUrl}/${encodeURIComponent(activeTabSection.tab.slug)}`
+      : `${customBaseUrl}/`
+    : activeTabSection && !activeTabSection.tab.isDefault
+      ? `${publicBaseUrl.replace(/\/$/, "")}/${encodeURIComponent(profile.slug)}/${encodeURIComponent(activeTabSection.tab.slug)}`
+      : `${publicBaseUrl.replace(/\/$/, "")}/${encodeURIComponent(profile.slug)}`;
+  const embedParentUrl = customBaseUrl ?? publicBaseUrl;
+  const formSecurity =
+    props.turnstileSiteKey && props.turnstileScriptUrl
+      ? {
+          turnstileSiteKey: props.turnstileSiteKey,
+          turnstileScriptUrl: props.turnstileScriptUrl,
+        }
+      : undefined;
+  const ogImageUrl = props.seoOgImageUrl?.trim() || profile.avatarUrl || "";
   const cssVars = serializeCssVars(buildThemeCssVarsMap(profile.theme, mode));
 
   const avatarMarkup = profile.avatarUrl
@@ -787,7 +849,14 @@ export function renderPublicBioHtml(
       ? `<p class="ll-bio-empty">No links published yet.</p>`
       : nodes
           .map((node) =>
-            renderNodeHtml(node, vm.buttonVariantClass, vm.radiusClass, vm.isLite, publicBaseUrl)
+            renderNodeHtml(
+              node,
+              vm.buttonVariantClass,
+              vm.radiusClass,
+              vm.isLite,
+              embedParentUrl,
+              formSecurity
+            )
           )
           .join("");
 
@@ -825,18 +894,22 @@ export function renderPublicBioHtml(
       ? `<div class="ll-header-actions">${vcardMarkup}${shareMarkup}</div>`
       : "";
 
+  const titleHeadingMarkup = vm.activeWordmarkSvg
+    ? `<h1 class="ll-bio-name"><span class="ll-wordmark">${vm.activeWordmarkSvg}</span><span class="ll-sr-only">${escapeHtml(profile.displayName)}</span></h1>`
+    : `<h1 class="ll-bio-name">${escapeHtml(profile.displayName)}</h1>`;
+
   let headerMarkup = "";
   if (vm.headerLayout === "business") {
-    headerMarkup = `<header class="ll-bio-header ll-header-business">${avatarMarkup}<div class="ll-header-business-body"><h1 class="ll-bio-name">${escapeHtml(profile.displayName)}</h1><p class="ll-bio-handle">@${escapeHtml(profile.slug)}</p>${profile.bio ? `<p class="ll-bio-tagline">${escapeHtml(profile.bio)}</p>` : ""}${actionsMarkup}</div></header>`;
+    headerMarkup = `<header class="ll-bio-header ll-header-business">${avatarMarkup}<div class="ll-header-business-body">${titleHeadingMarkup}<p class="ll-bio-handle">@${escapeHtml(profile.slug)}</p>${profile.bio ? `<p class="ll-bio-tagline">${escapeHtml(profile.bio)}</p>` : ""}${actionsMarkup}</div></header>`;
   } else if (vm.headerLayout === "headshot") {
     const heroBg = profile.avatarUrl
       ? `<img src="${escapeHtml(profile.avatarUrl)}" alt="${escapeHtml(profile.displayName)}" class="ll-headshot-bg" />`
       : "";
-    headerMarkup = `<header class="ll-bio-header ll-header-headshot">${heroBg}<span class="ll-headshot-scrim" aria-hidden="true"></span><h1 class="ll-bio-name">${escapeHtml(profile.displayName)}</h1><p class="ll-bio-handle">@${escapeHtml(profile.slug)}</p>${profile.bio ? `<p class="ll-bio-tagline">${escapeHtml(profile.bio)}</p>` : ""}${actionsMarkup}</header>`;
+    headerMarkup = `<header class="ll-bio-header ll-header-headshot">${heroBg}<span class="ll-headshot-scrim" aria-hidden="true"></span>${titleHeadingMarkup}<p class="ll-bio-handle">@${escapeHtml(profile.slug)}</p>${profile.bio ? `<p class="ll-bio-tagline">${escapeHtml(profile.bio)}</p>` : ""}${actionsMarkup}</header>`;
   } else if (vm.headerLayout === "banner") {
-    headerMarkup = `<header class="ll-bio-header ll-header-banner"><div class="ll-banner-cover" aria-hidden="true"></div>${avatarMarkup}<h1 class="ll-bio-name">${escapeHtml(profile.displayName)}</h1><p class="ll-bio-handle">@${escapeHtml(profile.slug)}</p>${profile.bio ? `<p class="ll-bio-tagline">${escapeHtml(profile.bio)}</p>` : ""}${actionsMarkup}</header>`;
+    headerMarkup = `<header class="ll-bio-header ll-header-banner"><div class="ll-banner-cover" aria-hidden="true"></div>${avatarMarkup}${titleHeadingMarkup}<p class="ll-bio-handle">@${escapeHtml(profile.slug)}</p>${profile.bio ? `<p class="ll-bio-tagline">${escapeHtml(profile.bio)}</p>` : ""}${actionsMarkup}</header>`;
   } else {
-    headerMarkup = `<header class="ll-bio-header">${avatarMarkup}<h1 class="ll-bio-name">${escapeHtml(profile.displayName)}</h1><p class="ll-bio-handle">@${escapeHtml(profile.slug)}</p>${profile.bio ? `<p class="ll-bio-tagline">${escapeHtml(profile.bio)}</p>` : ""}${actionsMarkup}</header>`;
+    headerMarkup = `<header class="ll-bio-header">${avatarMarkup}${titleHeadingMarkup}<p class="ll-bio-handle">@${escapeHtml(profile.slug)}</p>${profile.bio ? `<p class="ll-bio-tagline">${escapeHtml(profile.bio)}</p>` : ""}${actionsMarkup}</header>`;
   }
 
   const topSocialsMarkup =
@@ -865,9 +938,8 @@ export function renderPublicBioHtml(
     ? `<a href="${escapeHtml(vm.signupRefUrl)}" class="ll-lite-badge" data-ll-lite-badge="true"><span class="ll-lite-dot" aria-hidden="true"></span><span>Made with ${escapeHtml(appName)}</span></a>`
     : "";
 
-  const reportMarkup = profile.showReportLink
-    ? `<a href="${escapeHtml(vm.reportUrl)}" class="ll-report-link">Report</a>`
-    : "";
+  // Mandatory "Report" link on every public page per Plan v1.0 §4 (cannot be hidden by creators)
+  const reportMarkup = `<a href="${escapeHtml(vm.reportUrl)}" class="ll-report-link">Report</a>`;
 
   let consentBarMarkup = "";
   if (!props.disableBeacon && hasActiveTrackingPixels(props.trackingPixels, mode)) {
@@ -895,6 +967,28 @@ export function renderPublicBioHtml(
     ? `<dialog class="ll-gate-dialog" data-ll-gate-dialog="true" aria-labelledby="ll-gate-heading"><div class="ll-gate-sheet"><div class="ll-gate-head"><div><h2 id="ll-gate-heading" class="ll-text-heading" data-ll-gate-heading="true">Protected content</h2><p class="ll-link-subtitle" data-ll-gate-sub="true" style="margin:2px 0 0"></p></div><button type="button" class="ll-gate-close" data-ll-gate-close="true" aria-label="Close">&times;</button></div><form class="ll-form" data-ll-gate-form="true" style="margin-top:0"><div data-ll-gate-fields="true" style="display:flex;flex-direction:column;gap:10px"></div><p class="ll-gate-err" data-ll-gate-err="true" aria-live="polite"></p><button type="submit" class="ll-form-btn" data-ll-gate-submit="true">Unlock</button></form></div></dialog>`
     : "";
 
+  let aiChatMarkup = "";
+  if (vm.hasAiChat) {
+    const chipsMarkup =
+      vm.aiChatSuggestedPrompts.length > 0
+        ? `<div class="ll-chat-prompts">${vm.aiChatSuggestedPrompts
+            .map(
+              (prompt) =>
+                `<button type="button" class="ll-chat-chip" data-ll-chat-chip="true">${escapeHtml(prompt)}</button>`
+            )
+            .join("")}</div>`
+        : "";
+    const chatTsAttrs = formSecurity
+      ? ` data-ll-ts-src="${escapeHtml(formSecurity.turnstileScriptUrl)}"`
+      : "";
+    const chatTsWidget = formSecurity
+      ? `<div class="cf-turnstile" data-sitekey="${escapeHtml(formSecurity.turnstileSiteKey)}"></div>`
+      : "";
+    const chatMaxPromptChars = Math.max(100, props.aiChatMaxPromptChars ?? 600);
+    const chatMaxHistMsgs = Math.max(2, (props.aiChatMaxHistoryTurns ?? 6) * 2);
+    aiChatMarkup = `<button type="button" class="ll-chat-fab" data-ll-chat-open="true" aria-label="Ask AI assistant">Ask AI</button><dialog class="ll-chat-dialog" data-ll-chat-dialog="true" data-ll-chat-pid="${escapeHtml(profile.id)}" data-ll-chat-max-hist="${chatMaxHistMsgs}"${chatTsAttrs} aria-labelledby="ll-chat-heading"><div class="ll-chat-sheet"><div class="ll-gate-head"><div><h2 id="ll-chat-heading" class="ll-text-heading">Ask ${escapeHtml(profile.displayName)}&apos;s AI</h2><p class="ll-link-subtitle" style="margin:2px 0 0">Grounded in this page&apos;s public info</p></div><button type="button" class="ll-gate-close" data-ll-chat-close="true" aria-label="Close">&times;</button></div><div class="ll-chat-log" data-ll-chat-log="true"><div class="ll-chat-msg ll-chat-msg-bot">${escapeHtml(vm.aiChatGreeting)}</div></div>${chipsMarkup}<form class="ll-form" data-ll-chat-form="true" style="margin-top:0"><input type="text" name="_hp" tabindex="-1" autocomplete="off" class="ll-form-hp" aria-hidden="true" />${chatTsWidget}<div class="ll-chat-row"><input type="text" class="ll-form-input" data-ll-chat-input="true" placeholder="Ask a question..." maxlength="${chatMaxPromptChars}" required /><button type="submit" class="ll-form-btn" data-ll-chat-send="true">Send</button></div><p class="ll-gate-err" data-ll-chat-err="true" aria-live="polite"></p></form></div></dialog>`;
+  }
+
   const criticalCss = buildPublicBioCss({
     vm,
     theme: profile.theme,
@@ -907,7 +1001,25 @@ export function renderPublicBioHtml(
     hasPopup: vm.hasPopup,
     hasForm: vm.hasForm,
     hasGates: vm.hasGates,
+    hasAiChat: vm.hasAiChat,
   });
+
+  const ogTags = [
+    `<link rel="canonical" href="${escapeHtml(canonicalUrl)}" />`,
+    `<meta property="og:type" content="profile" />`,
+    `<meta property="og:title" content="${escapeHtml(title)}" />`,
+    `<meta property="og:description" content="${escapeHtml(description)}" />`,
+    `<meta property="og:url" content="${escapeHtml(canonicalUrl)}" />`,
+    ...(ogImageUrl
+      ? [
+          `<meta property="og:image" content="${escapeHtml(ogImageUrl)}" />`,
+          `<meta name="twitter:card" content="summary_large_image" />`,
+          `<meta name="twitter:image" content="${escapeHtml(ogImageUrl)}" />`,
+        ]
+      : [`<meta name="twitter:card" content="summary" />`]),
+    `<meta name="twitter:title" content="${escapeHtml(title)}" />`,
+    `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
+  ].join("\n");
 
   return `<!doctype html>
 <html lang="en" style="${escapeHtml(cssVars)}">
@@ -917,6 +1029,7 @@ export function renderPublicBioHtml(
 <link rel="icon" href="/icon.svg" type="image/svg+xml" />
 <title>${escapeHtml(title)}</title>
 <meta name="description" content="${escapeHtml(description)}" />
+${ogTags}
 ${props.isNoindex ? '<meta name="robots" content="noindex, nofollow" />' : ""}
 <style>${criticalCss}</style>
 </head>
@@ -939,6 +1052,7 @@ ${reportMarkup}
 ${popupMarkup}
 ${consentBarMarkup}
 ${gateDialogMarkup}
+${aiChatMarkup}
 <script>${inlineScript}</script>
 </body>
 </html>`;

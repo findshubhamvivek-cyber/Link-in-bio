@@ -8,6 +8,7 @@ import {
   Download,
   ExternalLink,
   FileSpreadsheet,
+  Flag,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
@@ -15,6 +16,7 @@ import {
   Ticket,
   Upload,
   Users,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import { useState, type ChangeEvent, type FormEvent } from "react";
@@ -75,7 +77,7 @@ export function ProspectsAdminClient({
   const [selectedThemePresetId, setSelectedThemePresetId] = useState(
     themePresets[0]?.id ?? ""
   );
-  const [batchTag, setBatchTag] = useState("outbound-batch-1");
+  const [batchTag, setBatchTag] = useState("");
   const [grantPlan, setGrantPlan] = useState<"STARTER" | "PRO">("PRO");
   const [grantDays, setGrantDays] = useState(String(defaultGrantDays));
   const [actionError, setActionError] = useState<string | null>(null);
@@ -84,7 +86,7 @@ export function ProspectsAdminClient({
 
   // Bulk CSV Seeder state
   const [bulkCsvText, setBulkCsvText] = useState("");
-  const [bulkBatchTag, setBulkBatchTag] = useState("bulk-batch-1");
+  const [bulkBatchTag, setBulkBatchTag] = useState("");
   const [bulkGrantPlan, setBulkGrantPlan] = useState<"STARTER" | "PRO">("PRO");
   const [bulkGrantDays, setBulkGrantDays] = useState(String(defaultGrantDays));
   const [bulkFeedback, setBulkFeedback] = useState<{
@@ -98,6 +100,7 @@ export function ProspectsAdminClient({
     id: string;
     slug: string;
     workspaceStatus: string | null;
+    hasDodoSubscription: boolean;
     grantPlan: string;
     grantDays: number;
   } | null>(null);
@@ -337,7 +340,14 @@ export function ProspectsAdminClient({
   const batchTags = prospectsQuery.data?.batchTags ?? [];
   const availableTemplates = templatesQuery.data ?? [];
   const bulkBatches = bulkBatchesQuery.data?.batches ?? [];
-  const bulkMaxRows = bulkBatchesQuery.data?.maxRows ?? 100;
+  const bulkMaxRows = bulkBatchesQuery.data?.maxRows;
+  const bulkMaxCsvKb = bulkBatchesQuery.data
+    ? Math.max(1, Math.round(bulkBatchesQuery.data.maxCsvBytes / 1024))
+    : undefined;
+  const grantMinDays =
+    prospectsQuery.data?.grantBounds.minDays ?? bulkBatchesQuery.data?.minGrantDays;
+  const grantMaxDays =
+    prospectsQuery.data?.grantBounds.maxDays ?? bulkBatchesQuery.data?.maxGrantDays;
 
   return (
     <div className="min-h-screen bg-[var(--color-surface)] text-[var(--color-ink)]">
@@ -370,6 +380,12 @@ export function ProspectsAdminClient({
                 Coupon Studio
               </Button>
             </Link>
+            <Link href="/admin/abuse">
+              <Button size="sm" variant="secondary">
+                <Flag className="h-4 w-4" />
+                Trust &amp; Safety
+              </Button>
+            </Link>
           </div>
         </div>
       </header>
@@ -394,7 +410,7 @@ export function ProspectsAdminClient({
         ) : (
           <>
             {/* §3.7 Outreach Funnel KPI Strip */}
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-7">
+            <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-5 lg:grid-cols-10">
               {[
                 { label: "Total seeded", value: funnel?.total ?? 0 },
                 { label: "Preview viewed", value: funnel?.previewViewed ?? 0 },
@@ -403,15 +419,21 @@ export function ProspectsAdminClient({
                   label: "Claim rate",
                   value: `${funnel?.claimRatePercent ?? 0}%`,
                 },
+                {
+                  label: funnel ? `Active (>${funnel.activeThreshold})` : "Active",
+                  value: funnel?.active ?? 0,
+                },
+                { label: "Paid", value: funnel?.convertedToPaid ?? 0 },
+                { label: "Lite", value: funnel?.lite ?? 0 },
                 { label: "Opted out", value: funnel?.optedOut ?? 0 },
-                { label: "Expired recycled", value: funnel?.expiredRecycled ?? 0 },
+                { label: "Recycled", value: funnel?.expiredRecycled ?? 0 },
                 { label: "Reversed", value: funnel?.reversed ?? 0 },
               ].map((metric) => (
-                <Card key={metric.label} className="p-4">
-                  <p className="text-xs font-medium text-[var(--color-ink-secondary)]">
+                <Card key={metric.label} className="p-3.5">
+                  <p className="text-[11px] font-medium text-[var(--color-ink-secondary)]">
                     {metric.label}
                   </p>
-                  <p className="mt-1 text-2xl font-bold tracking-[-0.03em]">
+                  <p className="mt-1 text-xl font-bold tracking-[-0.03em]">
                     {metric.value}
                   </p>
                 </Card>
@@ -475,7 +497,9 @@ export function ProspectsAdminClient({
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
                       <div className="space-y-0.5">
                         <p className="text-xs font-semibold">
-                          Upload or paste CSV (up to {bulkMaxRows} rows per batch)
+                          {bulkMaxRows !== undefined
+                            ? `Upload or paste CSV (up to ${bulkMaxRows} rows${bulkMaxCsvKb ? `, ${bulkMaxCsvKb} KB` : ""} per batch)`
+                            : "Upload or paste CSV"}
                         </p>
                         <p className="text-xs text-[var(--color-ink-secondary)]">
                           Columns:{" "}
@@ -506,6 +530,7 @@ export function ProspectsAdminClient({
                         </label>
                         <Input
                           id="bulk-batch-tag"
+                          placeholder="e.g. creators-wave-1"
                           value={bulkBatchTag}
                           onChange={(e) => setBulkBatchTag(e.target.value)}
                           required
@@ -540,8 +565,8 @@ export function ProspectsAdminClient({
                         <Input
                           id="bulk-days"
                           type="number"
-                          min={7}
-                          max={365}
+                          min={grantMinDays}
+                          max={grantMaxDays}
                           value={bulkGrantDays}
                           onChange={(e) => setBulkGrantDays(e.target.value)}
                           required
@@ -613,18 +638,22 @@ export function ProspectsAdminClient({
 
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   {batch.status === "COMPLETED" && batch.createdCount > 0 ? (
-                                    <Button
-                                      type="button"
-                                      variant="secondary"
-                                      size="sm"
-                                      disabled={downloadBulkCsvMutation.isPending}
-                                      onClick={() =>
-                                        downloadBulkCsvMutation.mutate({ batchId: batch.id })
-                                      }
-                                    >
-                                      <Download className="h-3.5 w-3.5" />
-                                      Download DM CSV
-                                    </Button>
+                                    batch.csvAvailable ? (
+                                      <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        disabled={downloadBulkCsvMutation.isPending}
+                                        onClick={() =>
+                                          downloadBulkCsvMutation.mutate({ batchId: batch.id })
+                                        }
+                                      >
+                                        <Download className="h-3.5 w-3.5" />
+                                        Download DM CSV
+                                      </Button>
+                                    ) : (
+                                      <PillBadge tone="neutral">CSV expired</PillBadge>
+                                    )
                                   ) : null}
                                   {batch.rowsReport.length > 0 ? (
                                     <Button
@@ -693,34 +722,111 @@ export function ProspectsAdminClient({
               ) : (
                 <>
                   {builderMode === "import" ? (
-                    <form
-                      onSubmit={handleImport}
-                      className="flex flex-wrap items-center gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4"
-                    >
-                      <Input
-                        type="url"
-                        className="min-w-[260px] flex-1"
-                        placeholder="Paste public Linktree or website URL (Instagram blocked)"
-                        value={importUrl}
-                        onChange={(e) => setImportUrl(e.target.value)}
-                        required
-                      />
-                      <Button
-                        type="submit"
-                        variant="secondary"
-                        size="md"
-                        disabled={importUrlMutation.isPending}
+                    <div className="space-y-3">
+                      <form
+                        onSubmit={handleImport}
+                        className="flex flex-wrap items-center gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4"
                       >
-                        <Download className="h-4 w-4" />
-                        {importUrlMutation.isPending ? "Importing..." : "Import URL"}
-                      </Button>
-                      {importedDraft ? (
-                        <PillBadge tone="success">
-                          Imported {importedDraft.links.length} links &middot;{" "}
-                          {importedDraft.socials.length} socials ({importedDraft.sourceType})
-                        </PillBadge>
+                        <Input
+                          type="url"
+                          className="min-w-[260px] flex-1"
+                          placeholder="Paste public Linktree or website URL (Instagram blocked)"
+                          value={importUrl}
+                          onChange={(e) => setImportUrl(e.target.value)}
+                          required
+                        />
+                        <Button
+                          type="submit"
+                          variant="secondary"
+                          size="md"
+                          disabled={importUrlMutation.isPending}
+                        >
+                          <Download className="h-4 w-4" />
+                          {importUrlMutation.isPending ? "Importing..." : "Import URL"}
+                        </Button>
+                        {importedDraft ? (
+                          <PillBadge tone="success">
+                            Imported {importedDraft.links.length} links &middot;{" "}
+                            {importedDraft.socials.length} socials ({importedDraft.sourceType})
+                          </PillBadge>
+                        ) : null}
+                      </form>
+
+                      {importedDraft &&
+                      (importedDraft.links.length > 0 || importedDraft.socials.length > 0) ? (
+                        <div className="space-y-2.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-4 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-semibold">
+                              Review scraped items before creating prospect
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setImportedDraft(null)}
+                              className="text-[var(--color-ink-secondary)] hover:underline cursor-pointer"
+                            >
+                              Clear draft
+                            </button>
+                          </div>
+
+                          {importedDraft.socials.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {importedDraft.socials.map((soc, idx) => (
+                                <span
+                                  key={`${soc.platform}-${soc.url}`}
+                                  className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2.5 py-1"
+                                >
+                                  <span className="font-semibold">{soc.platform}</span>
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove ${soc.platform} social`}
+                                    onClick={() =>
+                                      setImportedDraft({
+                                        ...importedDraft,
+                                        socials: importedDraft.socials.filter((_, i) => i !== idx),
+                                      })
+                                    }
+                                    className="text-[var(--color-ink-tertiary)] hover:text-[var(--color-danger)] cursor-pointer"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+
+                          {importedDraft.links.length > 0 ? (
+                            <div className="max-h-40 space-y-1 overflow-y-auto">
+                              {importedDraft.links.map((link, idx) => (
+                                <div
+                                  key={`${link.url}-${idx}`}
+                                  className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] px-2.5 py-1.5"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <span className="font-medium">{link.title}</span>{" "}
+                                    <span className="truncate font-mono text-[11px] text-[var(--color-ink-tertiary)]">
+                                      {link.url}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove ${link.title}`}
+                                    onClick={() =>
+                                      setImportedDraft({
+                                        ...importedDraft,
+                                        links: importedDraft.links.filter((_, i) => i !== idx),
+                                      })
+                                    }
+                                    className="text-[var(--color-ink-tertiary)] hover:text-[var(--color-danger)] cursor-pointer"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
                       ) : null}
-                    </form>
+                    </div>
                   ) : (
                     <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
                       {availableTemplates.map((tpl) => {
@@ -792,7 +898,7 @@ export function ProspectsAdminClient({
                         </label>
                         <Input
                           id="prospect-batch"
-                          placeholder="batch-tag"
+                          placeholder="e.g. creators-wave-1"
                           value={batchTag}
                           onChange={(e) => setBatchTag(e.target.value)}
                           required
@@ -848,8 +954,8 @@ export function ProspectsAdminClient({
                         <Input
                           id="prospect-days"
                           type="number"
-                          min={7}
-                          max={365}
+                          min={grantMinDays}
+                          max={grantMaxDays}
                           value={grantDays}
                           onChange={(e) => setGrantDays(e.target.value)}
                           required
@@ -886,12 +992,12 @@ export function ProspectsAdminClient({
                       {createdLinks.grantPlan}) — copy these links now (only hashes are stored)
                     </p>
                     <a
-                      href={createdLinks.previewUrl}
+                      href={`${createdLinks.previewUrl}?adminPreview=1`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-brand-active)] underline"
                     >
-                      Open preview
+                      Open preview (QA)
                       <ExternalLink className="h-3.5 w-3.5" />
                     </a>
                   </div>
@@ -1020,7 +1126,8 @@ export function ProspectsAdminClient({
                       <span>Issue fresh replacement preview &amp; claim link</span>
                     </label>
                     {reversingTarget.workspaceStatus === "ACTIVE" ||
-                    reversingTarget.workspaceStatus === "ON_HOLD" ? (
+                    reversingTarget.workspaceStatus === "ON_HOLD" ||
+                    reversingTarget.hasDodoSubscription ? (
                       <label className="inline-flex items-center gap-2 font-semibold text-[var(--color-danger)] cursor-pointer">
                         <input
                           type="checkbox"
@@ -1105,6 +1212,7 @@ export function ProspectsAdminClient({
                                     id: row.id,
                                     slug: row.prospectSlug,
                                     workspaceStatus: row.workspaceStatus,
+                                    hasDodoSubscription: row.hasDodoSubscription,
                                     grantPlan: row.grantPlan,
                                     grantDays: row.grantDays,
                                   });

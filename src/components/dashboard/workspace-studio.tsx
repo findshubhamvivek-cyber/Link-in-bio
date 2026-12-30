@@ -17,10 +17,12 @@ import {
   Settings,
   Shield,
   Smartphone,
+  Sparkles,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { ProfileRenderer } from "@/components/bio/profile-renderer";
 import { Button, Card, Input, PillBadge, TextArea } from "@/components/ui/primitives";
 import { authClient } from "@/lib/auth-client";
@@ -41,6 +43,7 @@ import type {
 } from "@/lib/schemas/bio";
 import type { QrStyleCatalog } from "@/lib/schemas/growth-tools";
 import { useTRPC } from "@/trpc/client";
+import { AiStudioPanel } from "./ai-studio-panel";
 import { AnalyticsPanel } from "./analytics-panel";
 import { AppearancePanel } from "./appearance-panel";
 import { BillingPanel } from "./billing-panel";
@@ -55,6 +58,16 @@ import { SettingsPanel } from "./settings-panel";
 import { TabsAndTrashBar } from "./tabs-and-trash-bar";
 import type { StudioBlock, StudioTab } from "./types";
 
+const IG_ERROR_MESSAGES: Record<string, string> = {
+  feature_disabled: "Instagram auto-sync is currently disabled.",
+  unauthorized: "Please sign in before connecting Instagram.",
+  access_denied: "Instagram connection was canceled before permissions were granted.",
+  missing_params: "Instagram did not return a valid authorization code.",
+  invalid_state: "Your Instagram authorization link expired or was already used. Please try again.",
+  lite_mode: "Reactivate your plan before connecting Instagram auto-sync.",
+  exchange_failed: "Could not complete Instagram token exchange. Verify your Meta app settings and try again.",
+};
+
 interface WorkspaceStudioProps {
   user: {
     id: string;
@@ -66,12 +79,16 @@ interface WorkspaceStudioProps {
     twoFactorEnabled: boolean;
   };
   initialTab?: StudioTab;
+  initialProfileId?: string | null;
+  igStatus?: string | null;
+  igError?: string | null;
   appName: string;
   publicBaseUrl: string;
   liteMaxLinks: number;
   slugMinLength: number;
   couponPrefix: string;
   maxTabsPerProfile: number;
+  blockTrashRetentionDays: number;
   themePresets: ThemePreset[];
   shaderPresets: ShaderPresetOption[];
   blockCatalog: BlockCatalogEntry[];
@@ -84,12 +101,16 @@ interface WorkspaceStudioProps {
 export function WorkspaceStudio({
   user,
   initialTab = "content",
+  initialProfileId = null,
+  igStatus = null,
+  igError = null,
   appName,
   publicBaseUrl,
   liteMaxLinks,
   slugMinLength,
   couponPrefix,
   maxTabsPerProfile,
+  blockTrashRetentionDays,
   themePresets,
   shaderPresets,
   blockCatalog,
@@ -108,7 +129,10 @@ export function WorkspaceStudio({
   const templatesQuery = useQuery(trpc.profile.templates.queryOptions());
   const myGrantQuery = useQuery(trpc.coupon.myGrant.queryOptions());
 
-  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(
+    initialProfileId ?? null
+  );
+  const [igNoticeDismissed, setIgNoticeDismissed] = useState(false);
   const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
   const [selectedContentTabId, setSelectedContentTabId] = useState<string | null>(null);
   const [openFormSubmissionsBlockId, setOpenFormSubmissionsBlockId] = useState<string | null>(
@@ -244,6 +268,33 @@ export function WorkspaceStudio({
       },
     })
   );
+
+  const recordReferralMutation = useMutation(
+    trpc.account.recordReferral.mutationOptions()
+  );
+
+  const oauthIntentHandledRef = useRef(false);
+  const { mutate: recordReferralMutate } = recordReferralMutation;
+  const { mutate: redeemCouponMutate } = redeemCouponMutation;
+
+  useEffect(() => {
+    if (oauthIntentHandledRef.current || typeof window === "undefined") return;
+    oauthIntentHandledRef.current = true;
+    try {
+      const pendingRef = window.sessionStorage.getItem("ll_pending_ref");
+      const pendingPromo = window.sessionStorage.getItem("ll_pending_promo");
+      if (pendingRef) {
+        window.sessionStorage.removeItem("ll_pending_ref");
+        recordReferralMutate({ slug: pendingRef });
+      }
+      if (pendingPromo) {
+        window.sessionStorage.removeItem("ll_pending_promo");
+        redeemCouponMutate({ code: pendingPromo });
+      }
+    } catch {
+      // Non-fatal if sessionStorage is unavailable
+    }
+  }, [recordReferralMutate, redeemCouponMutate]);
 
   const updateProfileMutation = useMutation(
     trpc.profile.update.mutationOptions({
@@ -432,6 +483,7 @@ export function WorkspaceStudio({
     if (!activeProfile) return;
     setSettingsMessage(null);
     const liteModeActive = workspaceQuery.data?.accessMode === "LITE";
+    const proPlanActive = workspaceQuery.data?.workspace.plan === "PRO";
     try {
       if (liteModeActive) {
         await updateProfileMutation.mutateAsync({
@@ -449,7 +501,9 @@ export function WorkspaceStudio({
         displayName: (editDisplayNameDraft ?? activeProfile.displayName).trim(),
         bio: (editBioDraft ?? activeProfile.bio).trim(),
         seo: seoDraft ?? activeProfile.seo,
-        trackingPixels: trackingPixelsDraft ?? activeProfile.trackingPixels,
+        ...(proPlanActive
+          ? { trackingPixels: trackingPixelsDraft ?? activeProfile.trackingPixels }
+          : {}),
         settings: settingsDraft ?? activeProfile.settings,
         vcardConfig: vcardDraft ?? activeProfile.vcardConfig,
         liteLinkIds: liteLinkIdsDraft ?? activeProfile.liteLinkIds,
@@ -653,6 +707,43 @@ export function WorkspaceStudio({
       </header>
 
       <main className="mx-auto max-w-7xl px-6 py-7">
+        {!igNoticeDismissed && (igStatus === "connected" || igError) ? (
+          <Card
+            className={`mb-6 flex flex-wrap items-center justify-between gap-4 p-4 ${
+              igError
+                ? "border-[var(--color-danger)]/40 bg-[var(--color-danger-tint)]/50"
+                : "border-[var(--color-success)]/40 bg-[var(--color-success-tint)]/50"
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              {igError ? (
+                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-danger)]" />
+              ) : (
+                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-success)]" />
+              )}
+              <div>
+                <p className="text-sm font-bold">
+                  {igError ? "Instagram connection could not be completed" : "Instagram connected"}
+                </p>
+                <p className="text-xs text-[var(--color-ink-secondary)]">
+                  {igError
+                    ? IG_ERROR_MESSAGES[igError] ?? "Instagram authorization failed. Please try again."
+                    : "Your Instagram account is linked and your latest posts have been queued for auto-sync."}
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Dismiss Instagram status"
+              onClick={() => setIgNoticeDismissed(true)}
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </Card>
+        ) : null}
+
         {entitlementBanner ? (
           <Card
             className={`mb-6 flex flex-wrap items-center justify-between gap-4 p-4 ${
@@ -785,6 +876,7 @@ export function WorkspaceStudio({
                   ? ([
                       { id: "content", label: "Content", icon: Layers },
                       { id: "appearance", label: "Appearance", icon: Palette },
+                      { id: "ai", label: "AI Studio", icon: Sparkles },
                       { id: "analytics", label: "Analytics", icon: BarChart3 },
                     ] as const)
                   : []),
@@ -980,10 +1072,13 @@ export function WorkspaceStudio({
               displayName: p.displayName,
             }))}
             activeProfileId={activeProfileId}
+            blocks={effectiveBlocks}
+            uploadConfig={uploadConfig}
             isProPlan={isProPlan}
             isLiteMode={isLiteMode}
             publicBaseUrl={publicBaseUrl}
             qrStyleCatalog={qrStyleCatalog}
+            onUploadLogo={uploadImageAsset}
             onOpenBilling={() => setActiveTab("billing")}
           />
         ) : null}
@@ -1041,6 +1136,7 @@ export function WorkspaceStudio({
                       tabs={effectiveTabs}
                       trashCount={activeProfile.trashCount ?? 0}
                       maxTabs={maxTabsPerProfile}
+                      retentionDays={blockTrashRetentionDays}
                       isProPlan={isProPlan}
                       selectedTabId={selectedContentTabId}
                       onSelectTabId={setSelectedContentTabId}
@@ -1131,6 +1227,29 @@ export function WorkspaceStudio({
                 )
               ) : null}
 
+              {activeTab === "ai" ? (
+                <AiStudioPanel
+                  profileId={activeProfile.id}
+                  profileSlug={activeProfile.slug}
+                  profileDisplayName={effectiveDisplayName || activeProfile.displayName}
+                  profileTextColor={effectiveTheme.textColor}
+                  profileAccentColor={effectiveTheme.accentColor}
+                  isLiteMode={isLiteMode}
+                  onProfileMutated={async () => {
+                    resetAllDrafts();
+                    await Promise.all([
+                      queryClient.invalidateQueries({
+                        queryKey: trpc.profile.byId.queryKey({ profileId: activeProfile.id }),
+                      }),
+                      queryClient.invalidateQueries({
+                        queryKey: trpc.profile.list.queryKey(),
+                      }),
+                    ]);
+                  }}
+                  onOpenBilling={() => setActiveTab("billing")}
+                />
+              ) : null}
+
               {activeTab === "analytics" ? (
                 <AnalyticsPanel
                   profileId={activeProfile.id}
@@ -1149,6 +1268,7 @@ export function WorkspaceStudio({
                   liteMaxLinks={liteMaxLinks}
                   couponPrefix={couponPrefix}
                   isLiteMode={isLiteMode}
+                  isProPlan={isProPlan}
                   canDuplicate={canCreateMoreProfiles}
                   existingPromoGrant={myGrantQuery.data ?? null}
                   uploadConfig={uploadConfig}
@@ -1157,10 +1277,10 @@ export function WorkspaceStudio({
                   bioValue={effectiveBio}
                   seoTitleValue={effectiveSeo.title ?? ""}
                   seoDescriptionValue={effectiveSeo.description ?? ""}
+                  seoOgImageUrlValue={effectiveSeo.ogImageUrl ?? ""}
                   metaPixelIdValue={effectiveTrackingPixels.metaPixelId ?? ""}
                   gaMeasurementIdValue={effectiveTrackingPixels.gaMeasurementId ?? ""}
                   showShareButtonValue={effectiveSettings.showShareButton}
-                  showReportLinkValue={effectiveSettings.showReportLink}
                   vcardValue={effectiveVcard}
                   liteLinkIdsValue={effectiveLiteLinkIds}
                   isSaving={updateProfileMutation.isPending}
@@ -1192,6 +1312,10 @@ export function WorkspaceStudio({
                   onSaveProfile={(e) => void handleSaveSettings(e)}
                   onAvatarChange={(e) => void handleAvatarFileChange(e)}
                   onRemoveAvatar={() => void handleRemoveAvatar()}
+                  onUploadImage={async (file) => {
+                    const { publicUrl } = await uploadImageAsset(file);
+                    return publicUrl;
+                  }}
                   onDuplicateProfile={async (targetSlug) => {
                     await duplicateProfileMutation.mutateAsync({
                       sourceProfileId: activeProfile.id,
@@ -1298,8 +1422,12 @@ export function WorkspaceStudio({
                         theme: effectiveTheme,
                         liteLinkIds: effectiveLiteLinkIds,
                         showShareButton: effectiveSettings.showShareButton,
-                        showReportLink: effectiveSettings.showReportLink,
+                        showReportLink: true,
                         vcardEnabled: effectiveVcard.enabled,
+                        wordmarkSvg: effectiveSettings.wordmarkEnabled
+                          ? (effectiveSettings.wordmarkSvg ?? null)
+                          : null,
+                        aiChat: effectiveSettings.aiChat ?? null,
                       }}
                       tabs={effectiveTabs}
                       allowDirectTabUrls={isProPlan}

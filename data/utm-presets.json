@@ -1,0 +1,48 @@
+{
+  "presets": [
+    {
+      "id": "instagram_bio",
+      "label": "Instagram Bio",
+      "source": "instagram",
+      "medium": "social_bio",
+      "campaign": "profile_link"
+    },
+    {
+      "id": "youtube_desc",
+      "label": "YouTube Description",
+      "source": "youtube",
+      "medium": "video_description",
+      "campaign": "latest_upload"
+    },
+    {
+      "id": "tiktok_bio",
+      "label": "TikTok Bio",
+      "source": "tiktok",
+      "medium": "social_bio",
+      "campaign": "profile_link"
+    },
+    {
+      "id": "newsletter",
+      "label": "Newsletter Issue",
+      "source": "newsletter",
+      "medium": "email",
+      "campaign": "weekly_digest"
+    },
+    {
+      "id": "podcast_notes",
+      "label": "Podcast Show Notes",
+      "source": "podcast",
+      "medium": "audio_notes",
+      "campaign": "episode_cta"
+    },
+    {
+      "id": "qr_print",
+      "label": "Printed QR Flyer",
+      "source": "print",
+      "medium": "qr_code",
+      "campaign": "event_card"
+    }
+  ],
+  "commonSources": ["instagram", "youtube", "tiktok", "x", "linkedin", "newsletter", "podcast"],
+  "commonMediums": ["social_bio", "video_description", "email", "qr_code", "referral", "paid_social"]
+}

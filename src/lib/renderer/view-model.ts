@@ -1,9 +1,11 @@
 import socialPlatformsData from "../../../data/social-platforms.json";
+import { sanitizeWordmarkSvg } from "@/lib/ai/svg-sanitizer";
 import type {
   AnnounceBlockData,
   BlockData,
   BlockType,
   CustomStyles,
+  ProfileAiChatConfig,
   PublicGateSummary,
   ThemeConfig,
 } from "@/lib/schemas/bio";
@@ -53,6 +55,8 @@ export interface RenderableProfile {
   showShareButton: boolean;
   showReportLink: boolean;
   vcardEnabled?: boolean;
+  wordmarkSvg?: string | null;
+  aiChat?: Pick<ProfileAiChatConfig, "enabled" | "greeting" | "suggestedPrompts"> | null;
 }
 
 export interface ProfileRenderModelInput {
@@ -61,6 +65,8 @@ export interface ProfileRenderModelInput {
   tabs?: RenderableTab[];
   activeTabSlug?: string | null;
   allowDirectTabUrls?: boolean;
+  isCustomDomain?: boolean;
+  servingHost?: string;
   mode: "FULL" | "LITE";
   appName: string;
   publicBaseUrl: string;
@@ -236,17 +242,24 @@ export function buildProfileViewModel(input: ProfileRenderModelInput) {
   let popupBlock: RenderableBlock | null = null;
 
   const socialsPosition = isLite ? "inline" : (theme.socialIconsPosition ?? "inline");
+  const hiddenTabIds = new Set(
+    (input.tabs ?? []).filter((t) => !t.isVisible).map((t) => t.id)
+  );
+  const nonHiddenTabBlocks =
+    hiddenTabIds.size > 0
+      ? input.blocks.filter((b) => !b.tabId || !hiddenTabIds.has(b.tabId))
+      : input.blocks;
 
   if (isLite) {
     visibleBlocks = selectLiteBlocks(
-      input.blocks,
+      nonHiddenTabBlocks,
       input.profile.liteLinkIds,
       input.liteMaxLinks
     );
     renderNodes = visibleBlocks.map((block) => ({ kind: "block", block }));
   } else {
     const evalNow = input.now ?? new Date();
-    visibleBlocks = input.blocks.filter(
+    visibleBlocks = nonHiddenTabBlocks.filter(
       (b) => !b.isHidden && (input.isPreview || isBlockWithinScheduleWindow(b, evalNow))
     );
 
@@ -290,9 +303,13 @@ export function buildProfileViewModel(input: ProfileRenderModelInput) {
           return b.tabId === tab.id;
         });
         const href = input.allowDirectTabUrls
-          ? tab.id === defaultTab.id
-            ? `/${encodeURIComponent(input.profile.slug)}`
-            : `/${encodeURIComponent(input.profile.slug)}/${encodeURIComponent(tab.slug)}`
+          ? input.isCustomDomain
+            ? tab.id === defaultTab.id
+              ? "/"
+              : `/${encodeURIComponent(tab.slug)}`
+            : tab.id === defaultTab.id
+              ? `/${encodeURIComponent(input.profile.slug)}`
+              : `/${encodeURIComponent(input.profile.slug)}/${encodeURIComponent(tab.slug)}`
           : null;
         return {
           tab,
@@ -348,10 +365,31 @@ export function buildProfileViewModel(input: ProfileRenderModelInput) {
   const enableSheet = !isLite && Boolean(theme.enableSheet);
   const vcardEnabled = !isLite && Boolean(input.profile.vcardEnabled);
 
+  let activeWordmarkSvg: string | null = null;
+  if (!isLite && input.profile.wordmarkSvg) {
+    const sanitized = sanitizeWordmarkSvg(input.profile.wordmarkSvg, {
+      fallbackLabel: input.profile.displayName,
+    });
+    if (sanitized.ok) {
+      activeWordmarkSvg = sanitized.svg;
+    }
+  }
+
+  const hasAiChat = !isLite && Boolean(input.profile.aiChat?.enabled);
+  const aiChatGreeting =
+    input.profile.aiChat?.greeting?.trim() ||
+    `Hi! Ask me anything about ${input.profile.displayName}'s links, work, or resources.`;
+  const aiChatSuggestedPrompts = (input.profile.aiChat?.suggestedPrompts ?? [])
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+
   const base = input.publicBaseUrl.replace(/\/$/, "");
   const signupRefUrl = `${base}/signup?ref=${encodeURIComponent(input.profile.slug)}`;
   const reportUrl = `${base}/support?report=${encodeURIComponent(input.profile.slug)}`;
-  const vcardUrl = `/${encodeURIComponent(input.profile.slug)}/vcf`;
+  const vcardUrl = input.isCustomDomain
+    ? "/vcf"
+    : `/${encodeURIComponent(input.profile.slug)}/vcf`;
 
   return {
     isLite,
@@ -359,6 +397,10 @@ export function buildProfileViewModel(input: ProfileRenderModelInput) {
     enableSheet,
     vcardEnabled,
     vcardUrl,
+    activeWordmarkSvg,
+    hasAiChat,
+    aiChatGreeting,
+    aiChatSuggestedPrompts,
     socialsPosition,
     pinnedSocialsBlock,
     popupBlock,

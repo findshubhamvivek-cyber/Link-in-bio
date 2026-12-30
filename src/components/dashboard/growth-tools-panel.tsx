@@ -9,6 +9,8 @@ import {
   Download,
   ExternalLink,
   Globe,
+  ImagePlus,
+  KeyRound,
   Link2,
   Lock,
   PauseCircle,
@@ -19,8 +21,9 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Webhook,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useState, type ChangeEvent, type FormEvent } from "react";
 import { Button, Card, Input, PillBadge } from "@/components/ui/primitives";
 import type {
   QrDesignConfig,
@@ -31,8 +34,11 @@ import type {
   QrStyleCatalog,
 } from "@/lib/schemas/growth-tools";
 import { useTRPC } from "@/trpc/client";
+import { ApiKeysSection } from "./api-keys-section";
+import { EspIntegrationsSection } from "./esp-integrations-section";
+import type { StudioBlock, StudioUploadConfig } from "./types";
 
-type ToolsSubTab = "qr" | "shortlinks" | "domains";
+type ToolsSubTab = "qr" | "shortlinks" | "domains" | "integrations" | "api";
 
 export interface GrowthToolsProfileSummary {
   id: string;
@@ -43,15 +49,43 @@ export interface GrowthToolsProfileSummary {
 interface GrowthToolsPanelProps {
   profiles: GrowthToolsProfileSummary[];
   activeProfileId: string | null;
+  blocks: StudioBlock[];
+  uploadConfig?: StudioUploadConfig;
   isProPlan: boolean;
   isLiteMode: boolean;
   publicBaseUrl: string;
   qrStyleCatalog: QrStyleCatalog;
+  onUploadLogo?: (file: File) => Promise<{ uploadId: string; publicUrl: string }>;
   onOpenBilling: () => void;
 }
 
 function svgToDataUri(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+function SavedQrThumbnail({ qrCodeId, name }: { qrCodeId: string; name: string }) {
+  const trpc = useTRPC();
+  const svgQuery = useQuery({
+    ...trpc.qr.getSvg.queryOptions({ qrCodeId }),
+    staleTime: 60_000,
+  });
+
+  if (svgQuery.data?.svg) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={svgToDataUri(svgQuery.data.svg)}
+        alt={`${name} QR code`}
+        className="h-full w-full object-contain"
+      />
+    );
+  }
+
+  return (
+    <div className="flex h-full w-full items-center justify-center text-[11px] text-[var(--color-ink-tertiary)]">
+      {svgQuery.isError ? "Preview unavailable" : "Loading..."}
+    </div>
+  );
 }
 
 function buildDefaultDesign(catalog: QrStyleCatalog): QrDesignConfig {
@@ -123,10 +157,13 @@ function domainStatusMeta(status: string): {
 export function GrowthToolsPanel({
   profiles,
   activeProfileId,
+  blocks,
+  uploadConfig,
   isProPlan,
   isLiteMode,
   publicBaseUrl,
   qrStyleCatalog,
+  onUploadLogo,
   onOpenBilling,
 }: GrowthToolsPanelProps) {
   const trpc = useTRPC();
@@ -135,10 +172,6 @@ export function GrowthToolsPanel({
   const [subTab, setSubTab] = useState<ToolsSubTab>("qr");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const domainsQuery = useQuery(trpc.domain.list.queryOptions());
-  const shortlinksQuery = useQuery(trpc.shortlink.list.queryOptions());
-  const qrListQuery = useQuery(trpc.qr.list.queryOptions());
-
   // ── QR Studio State ───────────────────────────────────────────
   const defaultProfileId = activeProfileId ?? profiles[0]?.id ?? "";
   const [editingQrId, setEditingQrId] = useState<string | null>(null);
@@ -146,19 +179,34 @@ export function GrowthToolsPanel({
   const [editingQrEncodedUrl, setEditingQrEncodedUrl] = useState<string | null>(null);
   const [qrName, setQrName] = useState("");
   const [qrIsDynamic, setQrIsDynamic] = useState(true);
-  const [qrTargetType, setQrTargetType] = useState<"PROFILE" | "SHORTLINK" | "CUSTOM_URL">(
-    profiles.length > 0 ? "PROFILE" : "CUSTOM_URL"
-  );
+  const [qrTargetType, setQrTargetType] = useState<
+    "PROFILE" | "BLOCK" | "SHORTLINK" | "CUSTOM_URL"
+  >(profiles.length > 0 ? "PROFILE" : "CUSTOM_URL");
   const [qrProfileId, setQrProfileId] = useState<string>(defaultProfileId);
+  const [qrBlockId, setQrBlockId] = useState<string>("");
   const [qrShortLinkId, setQrShortLinkId] = useState<string>("");
   const [qrCustomUrl, setQrCustomUrl] = useState("");
   const [qrDesign, setQrDesign] = useState<QrDesignConfig>(() =>
     buildDefaultDesign(qrStyleCatalog)
   );
+  const [qrLogoUploading, setQrLogoUploading] = useState(false);
   const [qrFeedback, setQrFeedback] = useState<{ tone: "error" | "success"; text: string } | null>(
     null
   );
   const [exportingQrKey, setExportingQrKey] = useState<string | null>(null);
+
+  const domainsQuery = useQuery({
+    ...trpc.domain.list.queryOptions(),
+    enabled: subTab === "domains" || subTab === "shortlinks",
+  });
+  const shortlinksQuery = useQuery({
+    ...trpc.shortlink.list.queryOptions(),
+    enabled: subTab === "shortlinks" || (subTab === "qr" && qrTargetType === "SHORTLINK"),
+  });
+  const qrListQuery = useQuery({
+    ...trpc.qr.list.queryOptions(),
+    enabled: subTab === "qr",
+  });
 
   // ── Shortlinks State ──────────────────────────────────────────
   const [slTitle, setSlTitle] = useState("");
@@ -185,7 +233,15 @@ export function GrowthToolsPanel({
   const savedShortLinks = shortlinksQuery.data?.shortLinks ?? [];
   const savedQrCodes = qrListQuery.data?.qrCodes ?? [];
   const savedDomains = domainsQuery.data?.domains ?? [];
-  const shortlinkDomains = savedDomains.filter((d) => d.targetType === "SHORTLINK");
+  const activeShortlinkDomains = savedDomains.filter(
+    (d) => d.targetType === "SHORTLINK" && d.status === "ACTIVE"
+  );
+  const pendingShortlinkDomainsCount = savedDomains.filter(
+    (d) => d.targetType === "SHORTLINK" && d.status !== "ACTIVE"
+  ).length;
+  const linkableBlocks = blocks.filter(
+    (b) => !b.isHidden && b.type !== "DIVIDER" && b.type !== "FOLDER"
+  );
 
   const effectiveQrProfileId = qrProfileId || defaultProfileId;
   const effectiveSlProfileId = slProfileId || defaultProfileId;
@@ -193,6 +249,7 @@ export function GrowthToolsPanel({
 
   const normalizedPublicBase = publicBaseUrl.replace(/\/$/, "");
   const selectedQrProfile = profiles.find((p) => p.id === effectiveQrProfileId) ?? profiles[0];
+  const selectedQrBlock = linkableBlocks.find((b) => b.id === qrBlockId);
   const selectedQrShortLink = savedShortLinks.find((s) => s.id === qrShortLinkId);
 
   const previewTargetUrl = (() => {
@@ -201,6 +258,16 @@ export function GrowthToolsPanel({
     }
     if (qrTargetType === "PROFILE" && selectedQrProfile) {
       return `${normalizedPublicBase}/${encodeURIComponent(selectedQrProfile.slug)}`;
+    }
+    if (qrTargetType === "BLOCK" && selectedQrBlock) {
+      if (selectedQrBlock.type === "LINK" && !selectedQrBlock.gate && selectedQrBlock.url) {
+        return selectedQrBlock.url;
+      }
+      const ownerProfile =
+        profiles.find((p) => p.id === selectedQrBlock.profileId) ?? selectedQrProfile;
+      if (ownerProfile) {
+        return `${normalizedPublicBase}/${encodeURIComponent(ownerProfile.slug)}`;
+      }
     }
     if (qrTargetType === "SHORTLINK" && selectedQrShortLink) {
       return selectedQrShortLink.publicUrl;
@@ -224,7 +291,7 @@ export function GrowthToolsPanel({
       contentUrl: previewTargetUrl,
       design: qrDesign,
     }),
-    enabled: isDesignPreviewValid && isLikelyHttpUrl(previewTargetUrl),
+    enabled: subTab === "qr" && isDesignPreviewValid && isLikelyHttpUrl(previewTargetUrl),
     placeholderData: keepPreviousData,
   });
 
@@ -252,6 +319,9 @@ export function GrowthToolsPanel({
         });
         resetQrDesigner();
         await queryClient.invalidateQueries({ queryKey: trpc.qr.list.queryKey() });
+        await queryClient.invalidateQueries({
+          queryKey: trpc.qr.getSvg.queryKey({ qrCodeId: updated.id }),
+        });
       },
       onError: (err) => setQrFeedback({ tone: "error", text: err.message }),
     })
@@ -364,6 +434,25 @@ export function GrowthToolsPanel({
     }
   }
 
+  async function handleQrLogoPick(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !onUploadLogo) return;
+    setQrLogoUploading(true);
+    setQrFeedback(null);
+    try {
+      const uploaded = await onUploadLogo(file);
+      setQrDesign((prev) => ({ ...prev, logoUploadId: uploaded.uploadId }));
+    } catch (error) {
+      setQrFeedback({
+        tone: "error",
+        text: error instanceof Error ? error.message : "Could not upload center logo.",
+      });
+    } finally {
+      setQrLogoUploading(false);
+    }
+  }
+
   function resetQrDesigner() {
     setEditingQrId(null);
     setEditingQrIsDynamic(true);
@@ -372,6 +461,7 @@ export function GrowthToolsPanel({
     setQrIsDynamic(true);
     setQrTargetType(profiles.length > 0 ? "PROFILE" : "CUSTOM_URL");
     setQrProfileId(defaultProfileId);
+    setQrBlockId("");
     setQrShortLinkId("");
     setQrCustomUrl("");
     setQrDesign(buildDefaultDesign(qrStyleCatalog));
@@ -386,11 +476,14 @@ export function GrowthToolsPanel({
     setQrTargetType(
       item.targetType === "SHORTLINK"
         ? "SHORTLINK"
-        : item.targetType === "PROFILE"
-          ? "PROFILE"
-          : "CUSTOM_URL"
+        : item.targetType === "BLOCK"
+          ? "BLOCK"
+          : item.targetType === "PROFILE"
+            ? "PROFILE"
+            : "CUSTOM_URL"
     );
     setQrProfileId(item.profileId ?? defaultProfileId);
+    setQrBlockId(item.blockId ?? "");
     setQrShortLinkId(item.shortLinkId ?? "");
     setQrCustomUrl(item.destinationUrl);
     setQrDesign(item.design);
@@ -417,11 +510,17 @@ export function GrowthToolsPanel({
         payload.targetType = qrTargetType;
         if (qrTargetType === "PROFILE") {
           payload.profileId = effectiveQrProfileId || null;
+          payload.blockId = null;
+          payload.shortLinkId = null;
+        } else if (qrTargetType === "BLOCK") {
+          payload.blockId = qrBlockId || null;
           payload.shortLinkId = null;
         } else if (qrTargetType === "SHORTLINK") {
           payload.shortLinkId = qrShortLinkId || null;
+          payload.blockId = null;
         } else {
           payload.destinationUrl = qrCustomUrl.trim();
+          payload.blockId = null;
           payload.shortLinkId = null;
         }
       }
@@ -434,6 +533,7 @@ export function GrowthToolsPanel({
       isDynamic: qrIsDynamic,
       targetType: qrTargetType,
       profileId: qrTargetType === "PROFILE" ? effectiveQrProfileId || null : null,
+      blockId: qrTargetType === "BLOCK" ? qrBlockId || null : null,
       shortLinkId: qrTargetType === "SHORTLINK" ? qrShortLinkId || null : null,
       destinationUrl: qrTargetType === "CUSTOM_URL" ? qrCustomUrl.trim() : undefined,
       design: qrDesign,
@@ -449,7 +549,7 @@ export function GrowthToolsPanel({
         trpc.qr.exportAsset.queryOptions({
           qrCodeId,
           format,
-          width: 1024,
+          width: qrStyleCatalog.pngExport.defaultWidth,
         })
       );
       triggerFileDownload(asset.filename, asset.mime, asset.encoding, asset.content);
@@ -494,26 +594,43 @@ export function GrowthToolsPanel({
         <div>
           <h1 className="text-2xl font-bold tracking-[-0.025em]">Growth tools</h1>
           <p className="text-sm text-[var(--color-ink-secondary)]">
-            Design scannable QR codes, create Web-Risk verified shortlinks, and connect custom
-            domains.
+            Design scannable QR codes, create Web-Risk verified shortlinks, connect custom domains,
+            sync captured leads to ESPs &amp; webhooks, and manage scoped REST API keys.
           </p>
         </div>
 
         <div className="inline-flex flex-wrap rounded-full border border-[var(--color-border)] bg-[var(--color-canvas)] p-1 shadow-2xs">
           {(
             [
-              { id: "qr", label: "QR Studio", icon: QrCode, count: savedQrCodes.length },
+              {
+                id: "qr",
+                label: "QR Studio",
+                icon: QrCode,
+                count: qrListQuery.data ? savedQrCodes.length : null,
+              },
               {
                 id: "shortlinks",
                 label: "Shortlinks",
                 icon: Link2,
-                count: savedShortLinks.length,
+                count: shortlinksQuery.data ? savedShortLinks.length : null,
               },
               {
                 id: "domains",
                 label: "Custom Domains",
                 icon: Globe,
-                count: savedDomains.length,
+                count: domainsQuery.data ? savedDomains.length : null,
+              },
+              {
+                id: "integrations",
+                label: "Integrations",
+                icon: Webhook,
+                count: null,
+              },
+              {
+                id: "api",
+                label: "API Keys",
+                icon: KeyRound,
+                count: null,
               },
             ] as const
           ).map(({ id, label, icon: Icon, count }) => (
@@ -529,15 +646,17 @@ export function GrowthToolsPanel({
             >
               <Icon className="h-3.5 w-3.5" />
               {label}
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[11px] leading-none ${
-                  subTab === id
-                    ? "bg-white/20 text-white"
-                    : "bg-[var(--color-surface)] text-[var(--color-ink-secondary)]"
-                }`}
-              >
-                {count}
-              </span>
+              {count !== null ? (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] leading-none ${
+                    subTab === id
+                      ? "bg-white/20 text-white"
+                      : "bg-[var(--color-surface)] text-[var(--color-ink-secondary)]"
+                  }`}
+                >
+                  {count}
+                </span>
+              ) : null}
             </button>
           ))}
         </div>
@@ -577,7 +696,8 @@ export function GrowthToolsPanel({
                     {editingQrId ? "Edit QR code" : "Create custom QR code"}
                   </h2>
                   <p className="text-xs text-[var(--color-ink-secondary)]">
-                    Customize shapes, brand colors, and frames with real-time WCAG contrast checks.
+                    Customize shapes, brand colors, center logo, and frames with real-time WCAG
+                    contrast checks.
                   </p>
                 </div>
                 {editingQrId ? (
@@ -650,6 +770,7 @@ export function GrowthToolsPanel({
                     {(
                       [
                         { id: "PROFILE", label: "Bio profile" },
+                        { id: "BLOCK", label: "Bio block" },
                         { id: "SHORTLINK", label: "Shortlink" },
                         { id: "CUSTOM_URL", label: "Custom URL" },
                       ] as const
@@ -687,6 +808,27 @@ export function GrowthToolsPanel({
                           </option>
                         ))
                       )}
+                    </select>
+                  ) : null}
+
+                  {qrTargetType === "BLOCK" ? (
+                    <select
+                      aria-label="Target bio block"
+                      value={qrBlockId}
+                      onChange={(e) => setQrBlockId(e.target.value)}
+                      disabled={isLiteMode || (Boolean(editingQrId) && !editingQrIsDynamic)}
+                      className="h-11 w-full rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-3 text-sm text-[var(--color-ink)]"
+                    >
+                      <option value="">
+                        {linkableBlocks.length === 0
+                          ? "Add a visible block to your active profile first"
+                          : "Select a block from the active profile..."}
+                      </option>
+                      {linkableBlocks.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.type} — {b.title || b.url || b.id.slice(0, 8)}
+                        </option>
+                      ))}
                     </select>
                   ) : null}
 
@@ -999,7 +1141,7 @@ export function GrowthToolsPanel({
                       <Input
                         id="qr-frame-label"
                         maxLength={40}
-                        placeholder="Scan me"
+                        placeholder={qrStyleCatalog.defaults.frameLabel}
                         value={qrDesign.frameLabel ?? ""}
                         onChange={(e) =>
                           setQrDesign((prev) => ({ ...prev, frameLabel: e.target.value }))
@@ -1008,6 +1150,59 @@ export function GrowthToolsPanel({
                       />
                     </div>
                   ) : null}
+                </div>
+
+                {/* Center Logo Overlay */}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5 text-xs">
+                  <div>
+                    <p className="font-semibold text-[var(--color-ink)]">Center logo (optional)</p>
+                    <p className="text-[11px] text-[var(--color-ink-secondary)]">
+                      {qrDesign.logoUploadId
+                        ? "Custom center logo attached and embedded in SVG/PNG exports."
+                        : uploadConfig?.configured
+                          ? "Upload a square PNG, WebP, or JPG logo for the center of your QR code."
+                          : "Configure R2 object storage in .env to embed center logos."}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {uploadConfig?.configured && onUploadLogo ? (
+                      <label
+                        className={`inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-3 py-1.5 font-semibold transition-colors ${
+                          isLiteMode || qrLogoUploading
+                            ? "cursor-not-allowed opacity-60"
+                            : "cursor-pointer hover:bg-[var(--color-surface-hover)]"
+                        }`}
+                      >
+                        <ImagePlus className="h-3.5 w-3.5 text-[var(--color-brand)]" />
+                        <span>
+                          {qrLogoUploading
+                            ? "Uploading..."
+                            : qrDesign.logoUploadId
+                              ? "Replace logo"
+                              : "Upload logo"}
+                        </span>
+                        <input
+                          type="file"
+                          className="sr-only"
+                          accept={uploadConfig.allowedMimeTypes.join(",")}
+                          disabled={isLiteMode || qrLogoUploading}
+                          onChange={(e) => void handleQrLogoPick(e)}
+                        />
+                      </label>
+                    ) : null}
+                    {qrDesign.logoUploadId ? (
+                      <button
+                        type="button"
+                        disabled={isLiteMode}
+                        onClick={() =>
+                          setQrDesign((prev) => ({ ...prev, logoUploadId: null }))
+                        }
+                        className="font-semibold text-[var(--color-danger)] hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        Clear
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
 
                 {qrFeedback ? (
@@ -1026,7 +1221,11 @@ export function GrowthToolsPanel({
                   <Button
                     type="submit"
                     disabled={
-                      isLiteMode || createQrMutation.isPending || updateQrMutation.isPending
+                      isLiteMode ||
+                      qrLogoUploading ||
+                      createQrMutation.isPending ||
+                      updateQrMutation.isPending ||
+                      Boolean(previewData && !previewData.contrast.scannable)
                     }
                   >
                     <QrCode className="h-4 w-4" />
@@ -1106,11 +1305,13 @@ export function GrowthToolsPanel({
               <div>
                 <h2 className="text-lg font-bold tracking-[-0.02em]">Saved QR codes</h2>
                 <p className="text-xs text-[var(--color-ink-secondary)]">
-                  Download print-ready vector SVG or high-resolution 1024px PNG files anytime.
+                  Download print-ready vector SVG or high-resolution{" "}
+                  {qrStyleCatalog.pngExport.defaultWidth}px PNG files anytime.
                 </p>
               </div>
               <PillBadge tone="neutral">
-                {savedQrCodes.length} / {qrListQuery.data?.maxQrCodes ?? 100}
+                {savedQrCodes.length}
+                {qrListQuery.data ? ` / ${qrListQuery.data.maxQrCodes}` : ""}
               </PillBadge>
             </div>
 
@@ -1126,12 +1327,7 @@ export function GrowthToolsPanel({
                     className="flex flex-col gap-4 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-4 sm:flex-row"
                   >
                     <div className="flex h-28 w-28 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface)] p-2">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={svgToDataUri(qr.svgPreview)}
-                        alt={`${qr.name} QR code`}
-                        className="h-full w-full object-contain"
-                      />
+                      <SavedQrThumbnail qrCodeId={qr.id} name={qr.name} />
                     </div>
 
                     <div className="min-w-0 flex-1 space-y-2">
@@ -1141,7 +1337,11 @@ export function GrowthToolsPanel({
                           {qr.isDynamic ? "Dynamic" : "Static"}
                         </PillBadge>
                         {qr.isDynamic ? (
-                          <PillBadge tone="success">{qr.scanCount} scans</PillBadge>
+                          qr.scanCount === null ? (
+                            <PillBadge tone="warning">Stats locked in Lite</PillBadge>
+                          ) : (
+                            <PillBadge tone="success">{qr.scanCount} scans</PillBadge>
+                          )
                         ) : null}
                       </div>
 
@@ -1326,16 +1526,23 @@ export function GrowthToolsPanel({
                     id="sl-domain"
                     value={slDomainId}
                     onChange={(e) => setSlDomainId(e.target.value)}
-                    disabled={isLiteMode || !isProPlan || shortlinkDomains.length === 0}
+                    disabled={isLiteMode || !isProPlan || activeShortlinkDomains.length === 0}
                     className="h-11 w-full rounded-[var(--radius-md)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-3 text-sm text-[var(--color-ink)] disabled:opacity-60"
                   >
                     <option value="">Default ({normalizedPublicBase}/s/...)</option>
-                    {shortlinkDomains.map((d) => (
+                    {activeShortlinkDomains.map((d) => (
                       <option key={d.id} value={d.id}>
-                        {d.hostname} ({domainStatusMeta(d.status).label})
+                        {d.hostname} (Active)
                       </option>
                     ))}
                   </select>
+                  {pendingShortlinkDomainsCount > 0 ? (
+                    <p className="text-[11px] text-[var(--color-ink-tertiary)]">
+                      {pendingShortlinkDomainsCount} custom shortlink domain
+                      {pendingShortlinkDomainsCount === 1 ? " is" : "s are"} pending DNS/SSL
+                      verification.
+                    </p>
+                  ) : null}
                 </div>
               </div>
 
@@ -1365,7 +1572,8 @@ export function GrowthToolsPanel({
             <div className="mb-4 flex items-center justify-between gap-2">
               <h2 className="text-lg font-bold tracking-[-0.02em]">Your shortlinks</h2>
               <PillBadge tone="neutral">
-                {savedShortLinks.length} / {shortlinksQuery.data?.maxShortLinks ?? 500}
+                {savedShortLinks.length}
+                {shortlinksQuery.data ? ` / ${shortlinksQuery.data.maxShortLinks}` : ""}
               </PillBadge>
             </div>
 
@@ -1404,7 +1612,11 @@ export function GrowthToolsPanel({
                               <PillBadge tone={sl.isActive ? "success" : "warning"}>
                                 {sl.isActive ? "Active" : "Paused"}
                               </PillBadge>
-                              <PillBadge tone="neutral">{sl.clickCount} clicks</PillBadge>
+                              {sl.clickCount === null ? (
+                                <PillBadge tone="warning">Stats locked in Lite</PillBadge>
+                              ) : (
+                                <PillBadge tone="neutral">{sl.clickCount} clicks</PillBadge>
+                              )}
                               {sl.lastVerdict !== "SAFE" && sl.lastVerdict !== "UNKNOWN" ? (
                                 <PillBadge tone="danger">{sl.lastVerdict}</PillBadge>
                               ) : null}
@@ -1568,7 +1780,8 @@ export function GrowthToolsPanel({
                   </p>
                 </div>
                 <PillBadge tone="brand">
-                  {savedDomains.length} / {domainsQuery.data?.maxDomains ?? 5} domains
+                  {savedDomains.length}
+                  {domainsQuery.data ? ` / ${domainsQuery.data.maxDomains}` : ""} domains
                 </PillBadge>
               </div>
 
@@ -1786,6 +1999,24 @@ export function GrowthToolsPanel({
             </div>
           </div>
         )
+      ) : null}
+
+      {subTab === "integrations" ? (
+        <EspIntegrationsSection
+          profiles={profiles}
+          isLiteMode={isLiteMode}
+          enabled={subTab === "integrations"}
+          onOpenBilling={onOpenBilling}
+        />
+      ) : null}
+
+      {subTab === "api" ? (
+        <ApiKeysSection
+          isProPlan={isProPlan}
+          isLiteMode={isLiteMode}
+          enabled={subTab === "api"}
+          onOpenBilling={onOpenBilling}
+        />
       ) : null}
     </div>
   );

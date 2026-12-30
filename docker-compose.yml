@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -30,7 +30,7 @@ services:
         "${REDIS_QUEUE_MAXMEMORY:-256mb}",
       ]
     ports:
-      - "${REDIS_QUEUE_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_QUEUE_PORT:-6379}:6379"
     volumes:
       - redis_queue_data:/data
     healthcheck:
@@ -55,7 +55,7 @@ services:
         "${REDIS_CACHE_MAXMEMORY:-256mb}",
       ]
     ports:
-      - "${REDIS_CACHE_PORT:-6380}:6379"
+      - "127.0.0.1:${REDIS_CACHE_PORT:-6380}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -76,7 +76,7 @@ services:
       REDIS_QUEUE_URL: redis://redis-queue:6379
       REDIS_CACHE_URL: redis://redis-cache:6379
     ports:
-      - "${PORT:-3000}:${PORT:-3000}"
+      - "${WEB_BIND_HOST:-127.0.0.1}:${PORT:-3000}:${PORT:-3000}"
     healthcheck:
       test:
         [
@@ -114,6 +114,27 @@ services:
       redis-queue:
         condition: service_healthy
       redis-cache:
+        condition: service_healthy
+
+  pgbouncer:
+    profiles: ["scale"]
+    image: edoburu/pgbouncer:v1.23.1-p3
+    restart: unless-stopped
+    environment:
+      DB_USER: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB}
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: ${PGBOUNCER_MAX_CLIENT_CONN:-400}
+      DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-25}
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits
+    ports:
+      - "127.0.0.1:${PGBOUNCER_PORT:-6432}:5432"
+    depends_on:
+      postgres:
         condition: service_healthy
 
 volumes:

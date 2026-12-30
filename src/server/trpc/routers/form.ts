@@ -1,6 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { and, count, desc, eq } from "drizzle-orm";
 import { z } from "zod";
+import { getEnv } from "@/config/env";
 import { blocks, formSubmissions, profiles } from "@/db/schema";
 import { buildFormSubmissionsCsv } from "@/lib/forms/csv";
 import { migrateBlockData, type FormBlockData } from "@/lib/schemas/bio";
@@ -85,6 +86,7 @@ export const formRouter = createTRPCRouter({
   exportCsv: protectedProcedure
     .input(z.object({ blockId: z.string().uuid() }))
     .query(async ({ ctx, input }) => {
+      const env = getEnv();
       const [blockRow] = await ctx.db
         .select({
           block: blocks,
@@ -111,7 +113,7 @@ export const formRouter = createTRPCRouter({
         .from(formSubmissions)
         .where(eq(formSubmissions.blockId, blockRow.block.id))
         .orderBy(desc(formSubmissions.createdAt))
-        .limit(5000);
+        .limit(env.FORM_SUBMISSION_EXPORT_MAX_ROWS);
 
       let fields: FormBlockData["fields"] = [];
       if (blockRow.block.type === "FORM") {

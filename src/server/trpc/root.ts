@@ -1,11 +1,14 @@
 import { createCallerFactory, createTRPCRouter } from "./init";
 import { accountRouter } from "./routers/account";
 import { adminRouter } from "./routers/admin";
+import { aiRouter } from "./routers/ai";
 import { analyticsRouter } from "./routers/analytics";
+import { apiKeyRouter } from "./routers/api-key";
 import { billingRouter } from "./routers/billing";
 import { blockRouter } from "./routers/block";
 import { couponRouter } from "./routers/coupon";
 import { domainRouter } from "./routers/domain";
+import { espRouter } from "./routers/esp";
 import { formRouter } from "./routers/form";
 import { instagramRouter } from "./routers/instagram";
 import { profileRouter } from "./routers/profile";
@@ -26,6 +29,9 @@ export const appRouter = createTRPCRouter({
   shortlink: shortlinkRouter,
   qr: qrRouter,
   instagram: instagramRouter,
+  apiKey: apiKeyRouter,
+  esp: espRouter,
+  ai: aiRouter,
   coupon: couponRouter,
   upload: uploadRouter,
   report: reportRouter,

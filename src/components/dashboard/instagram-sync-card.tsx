@@ -133,7 +133,12 @@ export function InstagramSyncCard({ profileId, isLiteMode }: InstagramSyncCardPr
           ) : null}
 
           <label className="flex items-center justify-between gap-3 rounded-[var(--radius-sm)] bg-[var(--color-canvas)] px-3 py-2 text-xs font-semibold">
-            <span>Auto-sync posts every 6 hours</span>
+            <span>
+              Auto-sync posts{" "}
+              {data.syncIntervalSeconds >= 3600
+                ? `every ${Math.round(data.syncIntervalSeconds / 3600)} hours`
+                : `every ${Math.max(1, Math.round(data.syncIntervalSeconds / 60))} minutes`}
+            </span>
             <input
               type="checkbox"
               checked={data.connection.autoSyncEnabled}

@@ -1,5 +1,5 @@
 import { initTRPC, TRPCError } from "@trpc/server";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import superjson from "superjson";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
@@ -7,6 +7,18 @@ import { users, workspaceMembers, workspaces } from "@/db/schema";
 import { getAuth } from "@/lib/auth";
 import { extractClientIp } from "@/lib/trust/crypto";
 import { checkRateLimit } from "@/lib/trust/rate-limit";
+
+export type WorkspaceRole = "OWNER" | "ADMIN" | "EDITOR";
+
+export function assertWorkspaceRole(
+  role: WorkspaceRole,
+  allowedRoles: ReadonlyArray<WorkspaceRole>,
+  message = "You do not have permission to perform this workspace action."
+): void {
+  if (!allowedRoles.includes(role)) {
+    throw new TRPCError({ code: "FORBIDDEN", message });
+  }
+}
 
 export interface AuthenticatedUser {
   id: string;
@@ -24,14 +36,17 @@ export interface TRPCContext {
   clientIp: string;
   user: AuthenticatedUser | null;
   skipRateLimit?: boolean;
+  workspaceIdOverride?: string;
 }
 
 export async function createTRPCContext(options: {
   headers: Headers;
   userOverride?: AuthenticatedUser | null;
   skipRateLimit?: boolean;
+  workspaceIdOverride?: string;
+  dbOverride?: Database;
 }): Promise<TRPCContext> {
-  const db = getDb();
+  const db = options.dbOverride ?? getDb();
   const clientIp = extractClientIp(options.headers);
 
   if (options.userOverride !== undefined) {
@@ -41,6 +56,7 @@ export async function createTRPCContext(options: {
       clientIp,
       user: options.userOverride,
       skipRateLimit: options.skipRateLimit,
+      workspaceIdOverride: options.workspaceIdOverride,
     };
   }
 
@@ -71,7 +87,18 @@ export async function createTRPCContext(options: {
   };
 }
 
-export async function getActiveWorkspaceForUser(db: Database, userId: string) {
+export async function getActiveWorkspaceForUser(
+  db: Database,
+  userId: string,
+  workspaceIdOverride?: string
+) {
+  const whereClause = workspaceIdOverride
+    ? and(
+        eq(workspaceMembers.userId, userId),
+        eq(workspaceMembers.workspaceId, workspaceIdOverride)
+      )
+    : eq(workspaceMembers.userId, userId);
+
   const [membership] = await db
     .select({
       role: workspaceMembers.role,
@@ -79,7 +106,8 @@ export async function getActiveWorkspaceForUser(db: Database, userId: string) {
     })
     .from(workspaceMembers)
     .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
-    .where(eq(workspaceMembers.userId, userId))
+    .where(whereClause)
+    .orderBy(asc(workspaceMembers.createdAt))
     .limit(1);
 
   if (!membership) {
@@ -121,7 +149,11 @@ export const protectedProcedure = t.procedure.use(async ({ ctx, next }) => {
     }
   }
 
-  const membership = await getActiveWorkspaceForUser(ctx.db, ctx.user.id);
+  const membership = await getActiveWorkspaceForUser(
+    ctx.db,
+    ctx.user.id,
+    ctx.workspaceIdOverride
+  );
 
   return next({
     ctx: {

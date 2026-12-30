@@ -2,18 +2,21 @@
 
 import { ArrowRight, CheckCircle2, ExternalLink, Lock, MailCheck, Sparkles } from "lucide-react";
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button, Card, Input, PillBadge } from "@/components/ui/primitives";
 
 interface ClaimFlowClientProps {
   token: string;
   appName: string;
+  publicBaseUrl: string;
   slug: string;
   displayName: string;
   bio: string;
   grantPlan: "STARTER" | "PRO";
   grantDays: number;
   minPasswordLength: number;
+  turnstileSiteKey?: string;
+  turnstileScriptUrl?: string;
   authenticatedUser: {
     id: string;
     email: string;
@@ -31,12 +34,15 @@ interface CompletedState {
 export function ClaimFlowClient({
   token,
   appName,
+  publicBaseUrl,
   slug,
   displayName,
   bio,
   grantPlan,
   grantDays,
   minPasswordLength,
+  turnstileSiteKey = "",
+  turnstileScriptUrl = "",
   authenticatedUser,
 }: ClaimFlowClientProps) {
   const [step, setStep] = useState<"email" | "verify" | "login_required" | "done">("email");
@@ -44,10 +50,45 @@ export function ClaimFlowClient({
   const [code, setCode] = useState("");
   const [name, setName] = useState(authenticatedUser?.name ?? displayName);
   const [password, setPassword] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [completed, setCompleted] = useState<CompletedState | null>(null);
+  const turnstileRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (step !== "email" || !turnstileSiteKey || !turnstileScriptUrl || !turnstileRef.current) {
+      return;
+    }
+
+    let widgetId: string | undefined;
+    const mountWidget = () => {
+      if (window.turnstile && turnstileRef.current) {
+        widgetId = window.turnstile.render(turnstileRef.current, {
+          sitekey: turnstileSiteKey,
+          callback: (tok: string) => setTurnstileToken(tok),
+        });
+      }
+    };
+
+    if (window.turnstile) {
+      mountWidget();
+    } else {
+      const script = document.createElement("script");
+      script.src = turnstileScriptUrl;
+      script.async = true;
+      script.defer = true;
+      script.onload = mountWidget;
+      document.head.appendChild(script);
+    }
+
+    return () => {
+      if (widgetId && window.turnstile?.remove) {
+        window.turnstile.remove(widgetId);
+      }
+    };
+  }, [step, turnstileSiteKey, turnstileScriptUrl]);
 
   async function handleSendCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -59,7 +100,11 @@ export function ClaimFlowClient({
       const response = await fetch("/api/claim/send-code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, email: email.trim() }),
+        body: JSON.stringify({
+          token,
+          email: email.trim(),
+          turnstileToken: turnstileToken || undefined,
+        }),
       });
 
       const data = (await response.json()) as {
@@ -138,6 +183,8 @@ export function ClaimFlowClient({
     }
   }
 
+  const cleanPublicBase = publicBaseUrl.replace(/\/$/, "");
+
   return (
     <div className="min-h-screen bg-[var(--color-surface)] px-4 py-12 flex flex-col items-center justify-center">
       <Link
@@ -172,7 +219,11 @@ export function ClaimFlowClient({
                 </Button>
               </Link>
               {completed.outcome !== "UPGRADE_REQUIRED" ? (
-                <a href={`/${completed.slug}`} target="_blank" rel="noopener noreferrer">
+                <a
+                  href={`${cleanPublicBase}/${encodeURIComponent(completed.slug)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
                   <Button variant="secondary" size="lg" className="w-full sm:w-auto">
                     View live page
                     <ExternalLink className="h-4 w-4" />
@@ -252,6 +303,8 @@ export function ClaimFlowClient({
                     </p>
                   ) : null}
                 </div>
+
+                {turnstileSiteKey ? <div ref={turnstileRef} /> : null}
 
                 {error ? (
                   <p

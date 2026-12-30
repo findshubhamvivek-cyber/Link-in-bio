@@ -12,16 +12,19 @@ import {
 } from "@/lib/billing/lifecycle";
 import { reconcileAllDodoSubscriptions } from "@/lib/billing/webhooks";
 import { purgeExpiredTrashedBlocks } from "@/lib/blocks/trash-cleanup";
-import { flushDirtyCacheTags } from "@/lib/cache/purge-batcher";
+import { flushDirtyCacheTagsLoop } from "@/lib/cache/purge-batcher";
 import { purgeExpiredDeletedAccounts } from "@/lib/compliance/hard-delete";
 import { pollPendingCustomDomains } from "@/lib/domains/cloudflare-saas";
+import { processEspSyncForSubmission } from "@/lib/esp/service";
 import { processBulkProspectImportBatch } from "@/lib/growth/bulk-prospects";
 import { recycleExpiredProspects } from "@/lib/growth/prospect-cleanup";
 import {
   refreshExpiringInstagramTokens,
   syncAllEnabledInstagramConnections,
+  syncInstagramProfile,
 } from "@/lib/integrations/instagram";
 import { logger } from "@/lib/logger";
+import { runMaintenanceCleanup } from "@/lib/maintenance/cleanup";
 import { closeRedis } from "@/lib/redis";
 import {
   processSchedulePurgeJob,
@@ -30,13 +33,17 @@ import {
 import { rescanActiveShortLinks } from "@/lib/shortlinks/service";
 import { runWeeklySafeBrowsingSelfCheck } from "@/lib/trust/safe-browsing-check";
 import { processUploadedImage } from "./processors/image-processor";
-import { processLinkScanJob } from "./processors/link-scan-processor";
+import {
+  enqueueNightlyBlockRescans,
+  processLinkScanJob,
+} from "./processors/link-scan-processor";
 import {
   closeQueues,
   getAccountHardDeleteQueue,
   getAnalyticsFlushQueue,
   getAnalyticsPartitionsQueue,
   getBillingReconcileQueue,
+  getBlockRescanQueue,
   getBlockTrashCleanupQueue,
   getBullConnectionConfig,
   getCachePurgeQueue,
@@ -44,6 +51,7 @@ import {
   getEntitlementLifecycleQueue,
   getInstagramSyncQueue,
   getInstagramTokenRefreshQueue,
+  getMaintenanceCleanupQueue,
   getProspectCleanupQueue,
   getReminderSweeperQueue,
   getSafeBrowsingCheckQueue,
@@ -51,7 +59,9 @@ import {
   getShortlinkRescanQueue,
   QUEUE_NAMES,
   type BulkProspectImportJobData,
+  type EspSyncJobData,
   type ImageProcessingJobData,
+  type InstagramSyncJobData,
   type LinkScanJobData,
   type ScheduledTriggerJobData,
   type SchedulePurgeJobData,
@@ -85,7 +95,7 @@ async function startWorker() {
   const cachePurgeWorker = new Worker<ScheduledTriggerJobData>(
     QUEUE_NAMES.CACHE_PURGE,
     async () => {
-      await flushDirtyCacheTags();
+      await flushDirtyCacheTagsLoop();
     },
     { connection, concurrency: 1 }
   );
@@ -206,12 +216,16 @@ async function startWorker() {
     { connection, concurrency: 1 }
   );
 
-  const instagramSyncWorker = new Worker<ScheduledTriggerJobData>(
+  const instagramSyncWorker = new Worker<InstagramSyncJobData>(
     QUEUE_NAMES.INSTAGRAM_SYNC,
-    async () => {
-      await syncAllEnabledInstagramConnections();
+    async (job) => {
+      if (job.data.profileId) {
+        await syncInstagramProfile(job.data.profileId);
+      } else {
+        await syncAllEnabledInstagramConnections();
+      }
     },
-    { connection, concurrency: 1 }
+    { connection, concurrency: 2 }
   );
 
   const instagramTokenRefreshWorker = new Worker<ScheduledTriggerJobData>(
@@ -220,6 +234,35 @@ async function startWorker() {
       await refreshExpiringInstagramTokens();
     },
     { connection, concurrency: 1 }
+  );
+
+  const blockRescanWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.BLOCK_RESCAN,
+    async () => {
+      await enqueueNightlyBlockRescans();
+    },
+    { connection, concurrency: 1 }
+  );
+
+  const maintenanceCleanupWorker = new Worker<ScheduledTriggerJobData>(
+    QUEUE_NAMES.MAINTENANCE_CLEANUP,
+    async () => {
+      await runMaintenanceCleanup();
+    },
+    { connection, concurrency: 1 }
+  );
+
+  const espSyncWorker = new Worker<EspSyncJobData>(
+    QUEUE_NAMES.ESP_SYNC,
+    async (job) => {
+      const attempt = job.attemptsMade + 1;
+      const maxAttempts = job.opts.attempts ?? env.ESP_DELIVERY_MAX_ATTEMPTS;
+      await processEspSyncForSubmission(job.data.submissionId, {
+        attempt,
+        maxAttempts,
+      });
+    },
+    { connection, concurrency: 4 }
   );
 
   await Promise.all([
@@ -298,6 +341,16 @@ async function startWorker() {
       { every: env.INSTAGRAM_TOKEN_REFRESH_INTERVAL_SECONDS * 1000 },
       { name: "refresh-expiring-instagram-tokens", data: { trigger: "scheduled" } }
     ),
+    getBlockRescanQueue().upsertJobScheduler(
+      "block-webrisk-rescan-nightly",
+      { every: env.BLOCK_RESCAN_INTERVAL_SECONDS * 1000 },
+      { name: "enqueue-nightly-block-rescans", data: { trigger: "scheduled" } }
+    ),
+    getMaintenanceCleanupQueue().upsertJobScheduler(
+      "maintenance-cleanup-daily",
+      { every: env.MAINTENANCE_CLEANUP_INTERVAL_SECONDS * 1000 },
+      { name: "run-maintenance-cleanup", data: { trigger: "scheduled" } }
+    ),
   ]);
 
   const allWorkers = [
@@ -320,6 +373,9 @@ async function startWorker() {
     bulkProspectImportWorker,
     instagramSyncWorker,
     instagramTokenRefreshWorker,
+    blockRescanWorker,
+    maintenanceCleanupWorker,
+    espSyncWorker,
   ];
 
   for (const worker of allWorkers) {
@@ -341,6 +397,8 @@ async function startWorker() {
       shortlinkRescanIntervalSeconds: env.SHORTLINK_RESCAN_INTERVAL_SECONDS,
       instagramSyncIntervalSeconds: env.INSTAGRAM_SYNC_INTERVAL_SECONDS,
       instagramTokenRefreshIntervalSeconds: env.INSTAGRAM_TOKEN_REFRESH_INTERVAL_SECONDS,
+      blockRescanIntervalSeconds: env.BLOCK_RESCAN_INTERVAL_SECONDS,
+      maintenanceCleanupIntervalSeconds: env.MAINTENANCE_CLEANUP_INTERVAL_SECONDS,
     },
     "BullMQ worker started"
   );

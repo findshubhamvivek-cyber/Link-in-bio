@@ -83,6 +83,9 @@ function buildAuthInstance() {
       sendOnSignUp: true,
       autoSignInAfterVerification: true,
       sendVerificationEmail: async ({ user, url }) => {
+        if (isClaimSignupBypassActive()) {
+          return;
+        }
         const safeName = escapeHtml(user.name || "there");
         const safeUrl = escapeHtml(url);
         const appName = escapeHtml(env.APP_NAME);

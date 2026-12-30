@@ -37,7 +37,7 @@ export const couponRouter = createTRPCRouter({
             code:
               error.code === "RATE_LIMITED"
                 ? "TOO_MANY_REQUESTS"
-                : error.code === "ALREADY_GRANTED"
+                : error.code === "ALREADY_GRANTED" || error.code === "ALREADY_PAID"
                   ? "CONFLICT"
                   : "BAD_REQUEST",
             message: error.message,

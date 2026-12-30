@@ -3,7 +3,7 @@ import { count, eq } from "drizzle-orm";
 import { z } from "zod";
 import { profiles, workspaces } from "@/db/schema";
 import { buildInAppEntitlementBanner } from "@/lib/billing/reminders";
-import { createTRPCRouter, protectedProcedure } from "../init";
+import { assertWorkspaceRole, createTRPCRouter, protectedProcedure } from "../init";
 
 export function isWorkspaceFullAccess(
   workspace: { accessExpiresAt: Date; graceEndsAt: Date | null },
@@ -57,6 +57,16 @@ export const workspaceRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertWorkspaceFullAccess(
+        ctx.workspace,
+        "Your workspace is in Lite mode. Reactivate your plan to update workspace settings."
+      );
+      assertWorkspaceRole(
+        ctx.workspaceRole,
+        ["OWNER", "ADMIN"],
+        "Only workspace owners and admins can update workspace settings."
+      );
+
       const [updated] = await ctx.db
         .update(workspaces)
         .set({ name: input.name, updatedAt: new Date() })

@@ -1,0 +1,38 @@
+[
+  {
+    "id": "MAILCHIMP",
+    "name": "Mailchimp",
+    "description": "Upsert captured email subscribers directly into a Mailchimp Audience with optional double opt-in and tag.",
+    "requiresEmail": true,
+    "secretLabel": "Mailchimp API key",
+    "secretPlaceholder": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-us21",
+    "configFields": ["datacenter", "listId", "doubleOptIn", "tag"]
+  },
+  {
+    "id": "KIT",
+    "name": "Kit (ConvertKit)",
+    "description": "Create or update subscribers in Kit v4 and optionally attach them to a form or tag.",
+    "requiresEmail": true,
+    "secretLabel": "Kit v4 API key",
+    "secretPlaceholder": "kit_xxxxxxxxxxxxxxxxxxxxxxxx",
+    "configFields": ["formId", "tagId"]
+  },
+  {
+    "id": "BEEHIIV",
+    "name": "Beehiiv",
+    "description": "Subscribe captured leads directly into your Beehiiv publication with optional welcome email and UTM attribution.",
+    "requiresEmail": true,
+    "secretLabel": "Beehiiv API key",
+    "secretPlaceholder": "xxxxxxxxxxxxxxxxxxxxxxxx",
+    "configFields": ["publicationId", "sendWelcomeEmail", "utmSource"]
+  },
+  {
+    "id": "WEBHOOK",
+    "name": "Custom Webhook (HMAC-Signed)",
+    "description": "Deliver every form and lead-gate submission to any HTTPS endpoint signed with Standard Webhooks HMAC-SHA-256 headers.",
+    "requiresEmail": false,
+    "secretLabel": "Signing secret (optional — auto-generated if blank)",
+    "secretPlaceholder": "Leave blank to auto-generate whsec_...",
+    "configFields": ["targetUrl"]
+  }
+]

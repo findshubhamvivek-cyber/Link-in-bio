@@ -45,7 +45,7 @@ export function AuthForm({
   trialDurationDays,
   redirectTo = "/dashboard",
   organicSignupEnabled = true,
-  couponPrefix = "LL6M",
+  couponPrefix = "",
   referredBySlug,
 }: AuthFormProps) {
   const router = useRouter();
@@ -233,6 +233,18 @@ export function AuthForm({
     setError(null);
     setSubmitting(true);
     try {
+      if (typeof window !== "undefined") {
+        try {
+          if (referredBySlug?.trim()) {
+            window.sessionStorage.setItem("ll_pending_ref", referredBySlug.trim());
+          }
+          if (promoCode.trim()) {
+            window.sessionStorage.setItem("ll_pending_promo", promoCode.trim());
+          }
+        } catch {
+          // Non-fatal if browser blocks sessionStorage
+        }
+      }
       const result = await authClient.signIn.social({
         provider: "google",
         callbackURL: redirectTo,
@@ -438,7 +450,7 @@ export function AuthForm({
                   <Input
                     id="auth-promo-code"
                     type="text"
-                    placeholder={`${couponPrefix}-XXXX-XXXX`}
+                    placeholder={couponPrefix ? `${couponPrefix}-XXXX-XXXX` : "Enter promo code"}
                     value={promoCode}
                     onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
                   />

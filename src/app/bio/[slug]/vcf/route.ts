@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { getEnv } from "@/config/env";
 import { getDb, type Database } from "@/db";
-import { profiles, workspaces } from "@/db/schema";
+import { profiles, users, workspaces } from "@/db/schema";
 import { buildVcardContent } from "@/lib/renderer/vcard";
 import { migrateVcardConfig } from "@/lib/schemas/bio";
 import { isWorkspaceFullAccess } from "@/server/trpc/routers/workspace";
@@ -19,14 +19,21 @@ export async function renderVcardResponseForSlug(
     .select({
       profile: profiles,
       workspace: workspaces,
+      ownerDeletedAt: users.deletedAt,
     })
     .from(profiles)
     .innerJoin(workspaces, eq(workspaces.id, profiles.workspaceId))
+    .innerJoin(users, eq(users.id, workspaces.ownerId))
     .where(eq(profiles.slug, slug))
     .limit(1);
 
+  const notFoundCacheTag = record
+    ? `p-${record.profile.id}, s-${record.profile.slug.toLowerCase()}`
+    : `s-${slug}`;
+
   if (
     !record ||
+    record.ownerDeletedAt !== null ||
     record.profile.isSuspended ||
     record.workspace.subscriptionStatus === "PROSPECT" ||
     !isWorkspaceFullAccess(record.workspace, now)
@@ -36,6 +43,7 @@ export async function renderVcardResponseForSlug(
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": `public, s-maxage=${env.PUBLIC_NOT_FOUND_CACHE_SECONDS}`,
+        "Cache-Tag": notFoundCacheTag,
       },
     });
   }
@@ -47,6 +55,7 @@ export async function renderVcardResponseForSlug(
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": `public, s-maxage=${env.PUBLIC_NOT_FOUND_CACHE_SECONDS}`,
+        "Cache-Tag": notFoundCacheTag,
       },
     });
   }
@@ -69,7 +78,7 @@ export async function renderVcardResponseForSlug(
       "Content-Type": "text/vcard; charset=utf-8",
       "Content-Disposition": `attachment; filename="${safeSlug}.vcf"`,
       "Cache-Control": `public, s-maxage=${env.PUBLIC_CACHE_MAX_AGE_SECONDS}, stale-while-revalidate=${env.PUBLIC_CACHE_SWR_SECONDS}`,
-      "Cache-Tag": `p-${record.profile.id}, s-${record.profile.slug.toLowerCase()}`,
+      "Cache-Tag": notFoundCacheTag,
       "X-Content-Type-Options": "nosniff",
     },
   });

@@ -1,0 +1,32 @@
+[
+  {
+    "id": "clean_modern",
+    "name": "Clean Modern",
+    "description": "Balanced geometric sans lettering with crisp spacing and a subtle accent dot or rule.",
+    "promptDirective": "Minimal modern geometric sans-serif wordmark with balanced kerning, clean horizontal baseline, and at most one subtle accent shape."
+  },
+  {
+    "id": "editorial_serif",
+    "name": "Editorial Serif",
+    "description": "Refined high-contrast magazine-style typography paired with delicate hairline accents.",
+    "promptDirective": "Refined editorial serif wordmark with elegant proportions, generous letter-spacing, and optional thin hairline divider."
+  },
+  {
+    "id": "bold_geometric",
+    "name": "Bold Geometric",
+    "description": "High-impact condensed display lettering built for strong brand presence.",
+    "promptDirective": "Bold confident display wordmark with tight geometric structure, strong weight, and crisp angular accent."
+  },
+  {
+    "id": "monogram_badge",
+    "name": "Monogram + Wordmark",
+    "description": "Pairs a clean circular or rounded-square initial monogram next to the brand name.",
+    "promptDirective": "Horizontal lockup featuring a minimal geometric monogram emblem on the left followed by clean brand lettering on the right."
+  },
+  {
+    "id": "soft_organic",
+    "name": "Soft Organic",
+    "description": "Warm, approachable rounded curves with a friendly studio feel.",
+    "promptDirective": "Warm friendly wordmark with soft rounded proportions and a subtle organic wave or arc accent."
+  }
+]

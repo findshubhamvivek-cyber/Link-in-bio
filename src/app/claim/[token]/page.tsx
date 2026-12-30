@@ -1,10 +1,14 @@
+import { and, eq, isNull } from "drizzle-orm";
 import { ArrowRight } from "lucide-react";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { ClaimFlowClient } from "@/components/claim/claim-flow-client";
 import { Button, Card } from "@/components/ui/primitives";
+import { clientEnv } from "@/config/client-env";
 import { getEnv } from "@/config/env";
+import { getDb } from "@/db";
+import { users } from "@/db/schema";
 import { getAuth } from "@/lib/auth";
 import { inspectClaimToken } from "@/lib/growth/claim-service";
 
@@ -24,6 +28,18 @@ export default async function ClaimPage(props: {
     inspectClaimToken(token),
     getAuth().api.getSession({ headers: reqHeaders }),
   ]);
+
+  let authenticatedUser: { id: string; email: string; name: string } | null = null;
+  if (session?.user?.id) {
+    const [activeUser] = await getDb()
+      .select({ id: users.id, email: users.email, name: users.name })
+      .from(users)
+      .where(and(eq(users.id, session.user.id), isNull(users.deletedAt)))
+      .limit(1);
+    if (activeUser) {
+      authenticatedUser = activeUser;
+    }
+  }
 
   if (inspection.state === "DEAD_END") {
     const headline =
@@ -73,21 +89,16 @@ export default async function ClaimPage(props: {
     <ClaimFlowClient
       token={token}
       appName={env.APP_NAME}
+      publicBaseUrl={env.PUBLIC_URL}
       slug={inspection.slug}
       displayName={inspection.displayName}
       bio={inspection.bio}
       grantPlan={inspection.grantPlan}
       grantDays={inspection.grantDays}
       minPasswordLength={env.AUTH_MIN_PASSWORD_LENGTH}
-      authenticatedUser={
-        session?.user?.id
-          ? {
-              id: session.user.id,
-              email: session.user.email,
-              name: session.user.name,
-            }
-          : null
-      }
+      turnstileSiteKey={clientEnv.turnstileSiteKey}
+      turnstileScriptUrl={env.TURNSTILE_SCRIPT_URL}
+      authenticatedUser={authenticatedUser}
     />
   );
 }

@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { getEnv } from "@/config/env";
 
 export interface VariantSpec {
   name: string;
@@ -23,21 +24,28 @@ export interface ImageVariantsResult {
 export async function generateWebpVariants(
   sourceBuffer: Buffer,
   specs: VariantSpec[],
-  quality: number
+  quality: number,
+  limitInputPixels?: number
 ): Promise<ImageVariantsResult> {
-  const baseImage = sharp(sourceBuffer, { failOn: "error" });
+  const maxPixels = limitInputPixels ?? getEnv().UPLOAD_MAX_INPUT_PIXELS;
+  const baseImage = sharp(sourceBuffer, {
+    failOn: "error",
+    limitInputPixels: maxPixels,
+  });
   const metadata = await baseImage.metadata();
 
   if (!metadata.width || !metadata.height) {
     throw new Error("Unable to read image dimensions from upload.");
   }
 
-  // .rotate() normalizes EXIF orientation and strips metadata by default
+  // .rotate() normalizes EXIF orientation and strips metadata by default;
+  // .clone() reuses the decoded pipeline instead of decoding sourceBuffer per variant.
+  const orientedPipeline = baseImage.rotate();
   const variants: GeneratedVariant[] = [];
 
   for (const spec of specs) {
-    const { data, info } = await sharp(sourceBuffer, { failOn: "error" })
-      .rotate()
+    const { data, info } = await orientedPipeline
+      .clone()
       .resize({
         width: spec.width,
         withoutEnlargement: true,

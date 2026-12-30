@@ -1,12 +1,13 @@
 import type Redis from "ioredis";
-import { getQueueRedis } from "@/lib/redis";
+import { getCacheRedis } from "@/lib/redis";
 
 const RATE_LIMIT_LUA = `
 local current = redis.call("INCR", KEYS[1])
-if current == 1 then
-  redis.call("PEXPIRE", KEYS[1], ARGV[1])
-end
 local ttl = redis.call("PTTL", KEYS[1])
+if current == 1 or ttl < 0 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
 return {current, ttl}
 `;
 
@@ -26,7 +27,7 @@ export interface RateLimitResult {
 }
 
 export async function checkRateLimit(input: RateLimitInput): Promise<RateLimitResult> {
-  const redis = input.redis ?? getQueueRedis();
+  const redis = input.redis ?? getCacheRedis();
   const key = `rl:${input.namespace}:${input.identifier}`;
   const windowMs = input.windowSeconds * 1000;
 
